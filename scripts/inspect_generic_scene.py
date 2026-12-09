@@ -26,6 +26,7 @@ def main():
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--blender", type=Path, required=True)
     parser.add_argument("--goal", required=True)
+    parser.add_argument("--output", type=Path, help="Optional new experiment directory.")
     args = parser.parse_args()
     if not 1 <= len(args.goal) <= 1000:
         parser.error("Goal must contain 1 to 1000 characters.")
@@ -36,7 +37,11 @@ def main():
     hashes = {name: digest(source / name) for name in ("scene.blend", "report.json", "hero.png")}
     base = ROOT / "outputs" / "generic_inspections"
     base.mkdir(parents=True, exist_ok=True)
-    output = Path(tempfile.mkdtemp(prefix="run-", dir=base))
+    if args.output is None:
+        output = Path(tempfile.mkdtemp(prefix="run-", dir=base))
+    else:
+        output = args.output.resolve()
+        output.mkdir(parents=True, exist_ok=False)
     path = output / "inspection_report.json"
     report = {
         "status": "measuring", "source": str(source), "source_hashes": hashes,
