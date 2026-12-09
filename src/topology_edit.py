@@ -56,7 +56,11 @@ def verify_bevel(before, after, plan, spec, operation):
     new = next(o for o in after["objects"] if o["id"] == spec["id"])
     if new["triangles"] <= old["triangles"]:
         raise ValueError("Bevel did not increase target triangle count.")
-    if new["world_matrix"] != old["world_matrix"]:
+    if any(
+        not math.isclose(a, b, rel_tol=1e-6, abs_tol=1e-5)
+        for old_row, new_row in zip(old["world_matrix"], new["world_matrix"], strict=True)
+        for a, b in zip(old_row, new_row, strict=True)
+    ):
         raise ValueError("Bevel changed target transform.")
     if any(
         not math.isclose(a, b, rel_tol=1e-6, abs_tol=1e-5)
