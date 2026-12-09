@@ -1,3 +1,4 @@
+import socket
 import subprocess
 from unittest.mock import Mock
 
@@ -13,13 +14,24 @@ def test_server_command_stays_on_loopback():
     assert command[command.index("--port") + 1] == "8080"
 
 
+def test_free_port_probe_releases_socket(monkeypatch):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    monkeypatch.setattr(model_runtime, "PORT", port)
+    model_runtime.require_free_port()
+    model_runtime.require_free_port()
+
+
 def test_existing_listener_is_not_reused(monkeypatch):
-    conn = Mock()
-    conn.__enter__ = Mock(return_value=conn)
-    conn.__exit__ = Mock(return_value=False)
-    monkeypatch.setattr(model_runtime.socket, "create_connection", Mock(return_value=conn))
-    with pytest.raises(RuntimeError, match="occupied"):
-        model_runtime.require_free_port()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        monkeypatch.setattr(model_runtime, "PORT", listener.getsockname()[1])
+        with pytest.raises(RuntimeError, match="Cannot bind"):
+            model_runtime.require_free_port()
 
 
 def test_owned_server_stops_after_success(monkeypatch, tmp_path):
