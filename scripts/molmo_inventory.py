@@ -9,7 +9,7 @@ from time import perf_counter
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.molmo_inventory import decode_inventory, image_digest
+from src.molmo_inventory import decode_inventory, decoded_points, image_digest
 
 PROMPT = (
     "Identify the distinct visible physical object categories in this image for editable "
@@ -32,6 +32,7 @@ def main():
     parser.add_argument("--goal", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--trust-remote-code", action="store_true")
+    parser.add_argument("--ground-instances", action="store_true")
     args = parser.parse_args()
     if not args.trust_remote_code:
         parser.error("Explicit trust of the pinned Molmo model code is required")
@@ -99,6 +100,35 @@ def main():
             save()
             print(f"Molmo inventory attempt {attempt} rejected: {exc}", flush=True)
             continue
+        if args.ground_instances:
+            report["instance_points"] = {}
+            report["grounding_attempts"] = []
+            limit = min(48, max(8, 96 // len(report["concepts"])))
+            for concept in report["concepts"]:
+                label = concept["label"]
+                prompt = (f"Point to each distinct visible instance of {label}. "
+                          "Give one point inside each separate object. "
+                          "Do not point to multiple parts of the same object.")
+                messages = [{"role": "user", "content": [
+                    {"type": "image"}, {"type": "text", "text": prompt},
+                ]}]
+                with torch.inference_mode():
+                    inputs = processor.apply_chat_template(
+                        messages, images=[image], tokenize=True).to("cuda")
+                    result = model.generate(**inputs, max_new_tokens=1024, do_sample=False,
+                                            return_dict_in_generate=True)
+                    ids = result.sequences[0, inputs["input_ids"].shape[1]:]
+                    grounded = processor.decode(ids, result.grounding[0], images=[image])
+                torch.cuda.synchronize()
+                del inputs, result, ids
+                points = decoded_points(grounded, image.width, image.height, limit=limit)
+                report["instance_points"][label] = points
+                report["grounding_attempts"].append({"label": label, "answer": grounded,
+                                                     "valid_points": len(points)})
+                save()
+                print(f"Molmo {label}: {len(points)} instance points", flush=True)
+            if not any(report["instance_points"].values()):
+                raise RuntimeError("Molmo returned no valid grounded points for SAM2")
         report["completed"] = True
         save()
         print(json.dumps({"concepts": report["concepts"]}, indent=2), flush=True)

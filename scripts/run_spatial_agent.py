@@ -44,6 +44,9 @@ def run_kernel(args, compare_images, molmo_observe):
     moge_python = os.environ.get("KEFDOMAIN_MOGE_PYTHON") if args.spatial_feedback else None
     moge_seed = bool(moge_python and os.environ.get("KEFDOMAIN_MOGE_SEED") == "1")
     sam_python = os.getenv("KEFDOMAIN_SAM_PYTHON")
+    sam_backend = os.getenv("KEFDOMAIN_SAM_BACKEND", "sam2")
+    if sam_python and sam_backend not in {"sam2", "sam3"}:
+        raise ValueError("KEFDOMAIN_SAM_BACKEND must be sam2 or sam3")
     if sam_python and (not python_mode or not moge_python or args.reasoning_url or moge_seed):
         raise ValueError("SAM requires Python mode, local Qwen, MoGe, and KEFDOMAIN_MOGE_SEED=0")
     object_graph = None
@@ -125,7 +128,8 @@ def run_kernel(args, compare_images, molmo_observe):
                 require_free_port()
                 print(f"Molmo 3 semantic inventory: {output / 'molmo' / 'molmo.log'}", flush=True)
                 semantic = observe_molmo_inventory(output / "moge" / "input.png", args.goal,
-                                                   output / "molmo", remaining(900))
+                                                   output / "molmo", remaining(900),
+                                                   ground=sam_backend == "sam2")
                 inventory = semantic["concepts"]
                 report["semantic_provider"] = "molmo3"
                 report["semantic_model"] = semantic["model"]
@@ -135,11 +139,12 @@ def run_kernel(args, compare_images, molmo_observe):
                 report["molmo_peak_reserved_gib"] = semantic["peak_reserved_gib"]
                 save()
                 require_free_port()
-                print(f"SAM 3 inference: {output / 'sam' / 'sam.log'}", flush=True)
+                print(f"{sam_backend.upper()} inference: {output / 'sam' / 'sam.log'}", flush=True)
                 object_graph = observe_sam(sam_python, output / "moge" / "input.png",
                                            output / "moge" / "geometry.npz", inventory,
-                                           output / "sam", remaining(900))
-                report["object_perception"] = "molmo3+sam3+moge3"
+                                           output / "sam", remaining(900), backend=sam_backend,
+                                           points=semantic.get("instance_points"))
+                report["object_perception"] = f"molmo3+{sam_backend}+moge3"
                 report["sam_instances"] = len(object_graph["instances"])
                 report["sam_peak_reserved_gib"] = object_graph["peak_reserved_gib"]
                 report["scene_graph"] = "sam/scene_graph.json"

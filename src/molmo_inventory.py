@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -30,11 +31,34 @@ def decode_inventory(answer):
     return validate_inventory(value)
 
 
+def decoded_points(answer, width, height, limit=48):
+    """Use native Molmo pixel grounding; never synthesize missing points."""
+    if not isinstance(answer, dict):
+        return []
+    result, seen = [], set()
+    for item in answer.get("multi_modal", []):
+        if item.get("type") != "points":
+            continue
+        for point in item.get("coordinates", []):
+            x, y = point.get("x"), point.get("y")
+            if point.get("mm_ix") != 0 or not all(
+                type(n) in (int, float) and math.isfinite(n) for n in (x, y)
+            ) or not (0 <= x < width and 0 <= y < height):
+                continue
+            pixel = (int(x), int(y))
+            if pixel not in seen:
+                seen.add(pixel)
+                result.append(list(pixel))
+            if len(result) >= limit:
+                return result
+    return result
+
+
 def image_digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def observe_molmo_inventory(image, goal, output, timeout):
+def observe_molmo_inventory(image, goal, output, timeout, *, ground=False):
     """Launch Molmo separately; never keep its GPU model resident during SAM or Qwen."""
     image = Path(image).resolve(strict=True)
     output = Path(output).resolve()
@@ -44,6 +68,8 @@ def observe_molmo_inventory(image, goal, output, timeout):
     command = [str(python), "-u", str(ROOT / "scripts" / "molmo_inventory.py"),
                "--reference", str(image), "--goal", goal, "--output", str(target),
                "--trust-remote-code"]
+    if ground:
+        command.append("--ground-instances")
     expected = image_digest(image)
     with (output / "molmo.log").open("wb") as log:
         subprocess.run(command, cwd=ROOT, check=True, timeout=timeout,
@@ -54,4 +80,6 @@ def observe_molmo_inventory(image, goal, output, timeout):
             or not result.get("model") or not result.get("revision")):
         raise RuntimeError("Incomplete or mismatched Molmo semantic inventory")
     result["concepts"] = validate_inventory({"concepts": result.get("concepts")})
+    if ground and not isinstance(result.get("instance_points"), dict):
+        raise RuntimeError("Molmo did not provide instance points")
     return result

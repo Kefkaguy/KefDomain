@@ -1,11 +1,15 @@
-# SAM 3 object-aware reconstruction
+# SAM 2.1 / SAM 3 object-aware reconstruction
 
 Opt in using KEFDOMAIN_SAM_PYTHON (separate CUDA Python environment with
-Transformers SAM3 support), KEFDOMAIN_MOGE_PYTHON and KEFDOMAIN_MOGE_SEED=0.
+Transformers SAM2 or SAM3 support), KEFDOMAIN_MOGE_PYTHON and KEFDOMAIN_MOGE_SEED=0.
 Use --mode python --spatial-feedback --trust-remote-code with a managed local
 llama-server. Existing non-SAM runs are unchanged.
 
-Sequence: MoGe -> Molmo3 semantic inventory -> SAM3 -> Qwen modeling.
+Sequence: MoGe -> Molmo3 semantic inventory and grounding -> SAM -> Qwen modeling.
+Default backend: sam2, checkpoint facebook/sam2.1-hiera-large (public weights).
+Set KEFDOMAIN_SAM_BACKEND=sam3 to select the optional gated SAM3 backend.
+SAM2 uses one independently prompted mask per grounded Molmo point; missed
+or incorrect Molmo points can cause missed or mislabeled instances.
 Each perception worker exits before the next GPU model loads. Molmo provides
 object concept names and visible shape descriptions; SAM locates instances.
 Molmo uses the existing pinned, cached checkpoint in the project Python
@@ -13,7 +17,7 @@ by default (optional KEFDOMAIN_MOLMO_PYTHON overrides the executable).
 It does not estimate depth or normals in this mode. Invalid inventories are
 retried once then rejected, with raw responses under molmo/. No Qwen fallback. The SAM3 checkpoint defaults to facebook/sam3 and may require model
 access approval and Hugging Face authentication. No token belongs in Git.
-SAM3 uses the exact RGB image stored with the MoGe map. The graph and masks
+SAM uses the exact RGB image stored with the MoGe map. The graph and masks
 are saved under sam/; scripts receive geometry, objects and scene_graph.
 One common normalization is used for every instance. Measurements concern
 visible samples, not verified full physical dimensions.
