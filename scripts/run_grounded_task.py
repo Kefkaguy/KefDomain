@@ -52,6 +52,8 @@ def main():
     parser.add_argument("--trust-remote-code", action="store_true")
     parser.add_argument("--operation", choices=("primitive", "bevel", "auto"), default="primitive")
     parser.add_argument("--expect-operation", choices=("primitive", "bevel", "unsupported"))
+    parser.add_argument("--color-only", action="store_true")
+    parser.add_argument("--expect-id")
     parser.add_argument("--expect-axis", choices=("x", "y", "z"))
     parser.add_argument("--expect-factor", type=float)
     args = parser.parse_args()
@@ -65,6 +67,8 @@ def main():
         parser.error("Resize expectations cannot be combined with bevel.")
     if args.expect_operation is not None and args.operation != "auto":
         parser.error("Operation expectation is only for automatic tool selection.")
+    if args.color_only and (args.operation == "bevel" or args.expect_axis is not None):
+        parser.error("Color-only mode cannot be combined with bevel or resize.")
     exe = shutil.which(args.server_exe)
     if exe is None:
         parser.error("llama-server not found; provide --server-exe.")
@@ -112,6 +116,11 @@ def main():
             print("Unresolved or ambiguous target. Edit blocked before starting Qwen.", flush=True)
             print(f"Task report: {path}", flush=True)
             return
+        if args.expect_id is not None and ids != {args.expect_id}:
+            report["status"] = "blocked_target_mismatch"
+            write_json(path, report)
+            print("Grounded ID differs from the planned target; no edit executed.", flush=True)
+            return
         report["status"] = "starting_owned_server"
         write_json(path, report)
         print("Molmo process exited. Starting owned Qwen server.", flush=True)
@@ -137,6 +146,10 @@ def main():
                              "--expect-factor", str(args.expect_factor)]
                 if args.expect_operation is not None:
                     extra.extend(["--expect-operation", args.expect_operation])
+                if args.color_only:
+                    extra.append("--color-only")
+                if args.expect_id is not None:
+                    extra.extend(["--expect-id", args.expect_id])
                 stage(
                     "editing", "edit_grounded_scene.py",
                     ["--run", str(triad), "--blender", str(blender),
