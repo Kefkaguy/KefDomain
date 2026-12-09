@@ -25,7 +25,7 @@ def main():
         raise ValueError("Review must correspond to the hero view.")
     if hashlib.sha256((run / "hero.png").read_bytes()).hexdigest() != review["image_sha256"]:
         raise ValueError("Hero image changed after visual review.")
-    bpy.ops.wm.open_mainfile(filepath=str(run / "planet.blend"), load_ui=False)
+    bpy.ops.wm.open_mainfile(filepath=str(run / "planet.blend"), load_ui=False, use_scripts=False)
     scene = bpy.context.scene
     camera = scene.camera
     if camera is None or camera.data.type != "ORTHO":
