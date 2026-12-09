@@ -12,7 +12,7 @@ Generic bench and crate experiments validated reusable mechanisms earlier than t
 
 - Verified: repository, isolated Python, CUDA BF16 inference on RTX 5060 Ti 16 GB, pinned Molmo pointing/segmentation, headless Blender 4.5 LTS, smoke export/reimport, local multimodal llama.cpp structured responses.
 - Partial: Molmo numerical depth/normals were not valid on one synthetic fixture; real-image control yielded numbers, not accuracy validation. 4-bit and 8 GB support unverified. Record exact reasoning checkpoint/projector hashes, dependency lock and reproducibility metadata.
-- Pending: configurable reasoning provider endpoint/capabilities; The upstream Blender MCP adapter and live Qwen modeling loop are implemented, pending local runtime verification. Restoring this original Phase 0 gate is the immediate priority. Headless Blender remains the verified deterministic backend.
+- Pending: configurable reasoning provider endpoint/capabilities; The upstream Blender MCP adapter passed read-only tool discovery, scene inspection and image capture. Live Qwen-generated modeling remains pending runtime verification. Restoring this original Phase 0 gate is the immediate priority. Headless Blender remains the verified deterministic backend.
 
 ## Phase 1: mathematical foundation
 
@@ -28,7 +28,7 @@ The first runtime experiment should use a clear forest planet with visible veget
 
 The initial preset-driven pilot completed with poor resemblance and zero of two accepted revisions. Procedural ocean geometry was added but has not been runtime-tested. These are optional baselines; the primary agent must generate new Blender operations at runtime through the upstream MCP interface. See [Blender MCP integration](blender-mcp-integration.md).
 
-**Immediate gates:** verify live MCP inspection and screenshots; verify Qwen-generated modeling steps on the same reference; integrate Molmo and calibrated geometry feedback, safe checkpoints and rollback. The original v0.1 planet remains the acceptance fixture, not a hardcoded asset recipe.
+**Immediate gates:** live MCP inspection and screenshots passed; verify Qwen-generated modeling steps on the same reference; integrate Molmo and calibrated geometry feedback, safe checkpoints and rollback. The original v0.1 planet remains the acceptance fixture, not a hardcoded asset recipe.
 
 Remaining release gates after MCP integration:
 1. Run the reference workflow locally; confirm source integrity, full reports and exports; record failures or no improvement.
