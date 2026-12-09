@@ -29,6 +29,12 @@ def create_mesh(spec):
         raise ValueError("Unknown primitive.")
     obj = bpy.context.object
     obj.name = spec["id"]
+    configure_mesh(obj, spec)
+    obj["kefdomain_id"] = spec["id"]
+    return obj
+
+
+def configure_mesh(obj, spec):
     # Normalize the actual local vertex bounds to the requested full dimensions.
     # This avoids relying on nominal primitive radii or rotated world AABBs.
     for axis, size in enumerate(spec["dimensions"]):
@@ -39,6 +45,7 @@ def create_mesh(spec):
     obj.data.update()
     obj.location = spec["location"]
     obj.rotation_euler = [math.radians(v) for v in spec["rotation_deg"]]
+    obj.data.materials.clear()
     mat = bpy.data.materials.new(spec["id"] + "_material")
     mat.diffuse_color = (*spec["color"], 1.0)
     mat.use_nodes = True
@@ -46,8 +53,6 @@ def create_mesh(spec):
     shader.inputs["Base Color"].default_value = mat.diffuse_color
     shader.inputs["Roughness"].default_value = 0.7
     obj.data.materials.append(mat)
-    obj["kefdomain_id"] = spec["id"]
-    return obj
 
 
 def inspect(obj, spec):
@@ -73,6 +78,50 @@ def inspect(obj, spec):
         "world_matrix": [list(row) for row in obj.matrix_world],
         "triangles": len(obj.data.loop_triangles), "issues": issues,
     }
+
+
+def edit_existing(source, plan):
+    """Load only a previously validated generic scene; preserve unchanged meshes."""
+    source_report = json.loads((source / "report.json").read_text(encoding="utf-8"))
+    if source_report.get("passed") is not True or source_report.get("completed") is not True:
+        raise ValueError("Expected a completed, validated source scene.")
+    original = validate_scene(json.dumps(source_report["plan"]))
+    prior = {o["id"]: o for o in original["objects"]}
+    bpy.ops.wm.open_mainfile(filepath=str(source / "scene.blend"), use_scripts=False)
+    meshes = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
+    existing = {obj.get("kefdomain_id"): obj for obj in meshes}
+    if len(existing) != len(meshes) or set(existing) != set(prior):
+        raise ValueError("Source mesh IDs do not match its saved plan.")
+    bpy.context.view_layer.update()
+    for name, obj in existing.items():
+        if obj.parent is not None or obj.modifiers or obj.data.users != 1:
+            raise ValueError("Source contains unsupported parenting, modifiers or shared mesh data.")
+        if inspect(obj, prior[name])["issues"]:
+            raise ValueError(f"Source geometry mismatch for {name}.")
+        if any(abs(a - b) > 1e-5 for a, b in zip(obj.location, prior[name]["location"])):
+            raise ValueError(f"Source location mismatch for {name}.")
+        expected_rotation = [math.radians(v) for v in prior[name]["rotation_deg"]]
+        if any(abs(a - b) > 1e-5 for a, b in zip(obj.rotation_euler, expected_rotation)):
+            raise ValueError(f"Source rotation mismatch for {name}.")
+        if any(abs(v - 1) > 1e-5 for v in obj.scale):
+            raise ValueError(f"Source scale mismatch for {name}.")
+    target = {o["id"]: o for o in plan["objects"]}
+    for name in list(existing):
+        if name not in target or prior[name]["primitive"] != target[name]["primitive"]:
+            bpy.data.objects.remove(existing.pop(name), do_unlink=True)
+    for obj in list(bpy.context.scene.objects):
+        if obj.type in ("CAMERA", "LIGHT"):
+            bpy.data.objects.remove(obj, do_unlink=True)
+    objects = []
+    for spec in plan["objects"]:
+        name = spec["id"]
+        obj = existing.get(name)
+        if obj is None:
+            obj = create_mesh(spec)
+        elif spec != prior[name]:
+            configure_mesh(obj, spec)
+        objects.append(obj)
+    return objects
 
 
 def setup_render(records):
@@ -120,14 +169,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--source-dir", type=Path)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
     if not bpy.app.background:
         raise RuntimeError("Use isolated background Blender.")
     plan = validate_scene(args.plan.read_text(encoding="utf-8"))
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    objects = [create_mesh(spec) for spec in plan["objects"]]
+    if args.source_dir:
+        objects = edit_existing(args.source_dir.resolve(strict=True), plan)
+    else:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        objects = [create_mesh(spec) for spec in plan["objects"]]
     bpy.context.view_layer.update()
     records = [inspect(obj, spec) for obj, spec in zip(objects, plan["objects"])]
     report = {
@@ -137,6 +190,7 @@ def main():
         "triangles": sum(item["triangles"] for item in records),
         "collision_tested": False, "semantic_correctness_tested": False,
         "plan": plan, "blender": bpy.app.version_string,
+        "execution": "edit_saved_scene" if args.source_dir else "create_scene",
     }
     path = output / "report.json"
     path.write_text(json.dumps(report, indent=2), encoding="utf-8")
