@@ -8,6 +8,7 @@ import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from spatial_worker import camera_settings, preview, seed_scene
+
 from src.spatial_constraints import collect
 
 

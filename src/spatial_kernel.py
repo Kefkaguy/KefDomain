@@ -1,7 +1,7 @@
 """Immutable mesh math. Coordinates are tuples; the Blender adapter owns tessellation."""
 
 from dataclasses import dataclass
-from math import acos, dist, hypot, isfinite, pi, sin, cos
+from math import acos, cos, dist, hypot, isfinite, pi, sin
 from random import Random
 
 
@@ -140,8 +140,14 @@ def select(snapshot, bounds=None):
     if bounds is None:
         return tuple(range(len(snapshot.points)))
     low, high = bounds
-    return tuple(i for i, point in enumerate(snapshot.points)
-                 if all(a <= x <= b for a, x, b in zip(low, point, high, strict=True)))
+    tolerance = snapshot.tolerance
+    return tuple(
+        i for i, point in enumerate(snapshot.points)
+        if all(
+            a - tolerance <= x <= b + tolerance
+            for a, x, b in zip(low, point, high, strict=True)
+        )
+    )
 
 
 def deform(mesh, indices, *, mode, amount, direction=(0., 0., 1.), center=(0., 0., 0.),

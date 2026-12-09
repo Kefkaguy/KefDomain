@@ -71,7 +71,7 @@ def hit_result(hit):
 def static_transform(obj):
     if obj.parent or obj.constraints or obj.animation_data:
         raise Rejected("unsupported_transform", "Target has parenting, constraints or animation")
-    if (obj.delta_location.length or obj.delta_rotation_euler.length
+    if (obj.delta_location.length or any(obj.delta_rotation_euler)
             or obj.delta_rotation_quaternion.angle > 1e-6 or tuple(obj.delta_scale) != (1, 1, 1)):
         raise Rejected("unsupported_transform", "Target has delta transforms")
 
@@ -229,9 +229,19 @@ def topology(obj, op, params, selected):
 
 
 def ensure_basic(mesh):
+    supported = {"sharp_face", "sharp_edge", "material_index"}
+    unsupported = [
+        attr.name for attr in mesh.attributes
+        if not attr.is_internal
+        and not attr.is_required
+        and attr.name not in supported
+    ]
     if (mesh.materials or mesh.shape_keys or mesh.has_custom_normals or mesh.uv_layers
-            or any(not attr.is_internal and not attr.is_required for attr in mesh.attributes)):
-        raise Rejected("unsupported_mesh", "Join would discard custom mesh attributes or materials")
+            or unsupported or any(p.material_index != 0 for p in mesh.polygons)):
+        raise Rejected(
+            "unsupported_mesh",
+            f"Join would discard unsupported mesh data: {unsupported}",
+        )
 
 
 def join(obj, source, before):
@@ -254,6 +264,26 @@ def join(obj, source, before):
     mesh.from_pydata(points, edges, faces)
     if mesh.validate(verbose=False):
         raise Rejected("postcondition", "Joined mesh needed a Blender validity repair")
+    smooth_flags = [
+        p.use_smooth
+        for data in (obj.data, source.data)
+        for p in data.polygons
+    ]
+    for polygon, smooth in zip(mesh.polygons, smooth_flags, strict=True):
+        polygon.use_smooth = smooth
+
+    sharp_edges = set()
+    for data, shift in ((obj.data, 0), (source.data, offset)):
+        for edge in data.edges:
+            if edge.use_edge_sharp:
+                sharp_edges.add(
+                    tuple(sorted(i + shift for i in edge.vertices))
+                )
+
+    for edge in mesh.edges:
+        if tuple(sorted(edge.vertices)) in sharp_edges:
+            edge.use_edge_sharp = True
+
     mesh.update()
     obj.data = mesh
 

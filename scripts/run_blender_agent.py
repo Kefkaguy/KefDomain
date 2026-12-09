@@ -55,11 +55,11 @@ async def molmo_observe(image, work, kind, goal, *, timeout=900):
     command = [
         sys.executable, "-u", str(ROOT / "scripts" / "review_forest_planet.py"),
         "--reference", str(image), "--output", str(target),
-        "--input-kind", kind, "--trust-remote-code",
+        "--input-kind", kind, "--trust-remote-code", "--spatial-evidence",
         "--caption-prompt",
         "Describe visible geometry, object arrangement, shapes, colors, and defects. "
         "Distinguish visible observations from uncertain estimates. User goal: " + goal,
-        "--point-prompt", "Point to up to five distinct visible objects or important features.",
+        "--point-prompt", "Point to the main visible object.",
     ]
 
     def run_worker():
@@ -79,13 +79,29 @@ async def molmo_observe(image, work, kind, goal, *, timeout=900):
     caption = next(t["answer"] for t in data["tasks"] if t["name"] == "caption")
     if isinstance(caption, dict):
         caption = caption.get("text", caption)
+    evidence = data.get("spatial_evidence", {})
+    points = data["points"][:5]
+    point_source = "molmo_pointing"
+    if kind == "viewport" and not points:
+        points = [{**p, "label": "unverified pixel sample"}
+                  for p in evidence.get("pixel_samples", [])[:5]]
+        point_source = evidence.get("sample_source", "unavailable")
     return {
-        "caption": str(caption)[:650],
-        "points": data["points"][:5],
+        "depth_status": evidence.get("depth_status", "unavailable"),
+        "normal_status": evidence.get("normal_status", "unavailable"),
+        "depth_samples": evidence.get("depth", [])[:5],
+        "normal_samples": evidence.get("normal", [])[:5],
+        "pixel_samples": evidence.get("pixel_samples", [])[:5],
+        "sample_source": evidence.get("sample_source", "unavailable"),
         "resolution": data["resolution"],
+        "points": points,
+        "point_source": point_source if points else "unavailable",
+        "caption": str(caption)[:650],
         "peak_reserved_gib": max((task["peak_reserved_gib"] for task in data["tasks"]),
                                  default=None),
-        "note": "Estimated image-space observations, not calibrated 3D measurements.",
+        "note": "Reference depth/normals are uncalibrated model estimates, not ground truth. "
+                "Pixels use original image coordinates. Camera normals: x right, y down, z forward. "
+                "Viewport samples are raycast by typed Blender mode; only hits are geometry.",
     }
 
 
