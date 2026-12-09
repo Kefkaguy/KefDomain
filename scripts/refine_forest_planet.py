@@ -9,26 +9,12 @@ import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageOps
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from audit_forest_refinement import make_sheet
 from direct_forest_revision import answer, ask, read_run, write_json
 from src.art_director import ART_SCHEMA, validate_art_plan
-from src.revision_policy import REVIEW_SCHEMA, validate_review
-
-
-def comparison(previous, candidate, destination):
-    """Keep a single image request within the existing multimodal context budget."""
-    sheet = Image.new("RGB", (768, 416), (22, 28, 38))
-    draw = ImageDraw.Draw(sheet)
-    for index, (path, label) in enumerate(((previous, "PREVIOUS"), (candidate, "CANDIDATE"))):
-        with Image.open(path) as image:
-            tile = ImageOps.contain(image.convert("RGB"), (384, 384))
-            x = 384 * index + (384 - tile.width) // 2
-            sheet.paste(tile, (x, 32 + (384 - tile.height) // 2))
-        draw.text((index * 384 + 12, 9), label, fill="white")
-    sheet.save(destination)
+from src.visual_audit import AUDIT_SCHEMA, counterbalanced_result, parse_preference
 
 
 def signature(spec):
@@ -58,7 +44,7 @@ def main():
     report = {
         "status": "running", "source": str(source), "selected": str(best),
         "goal": args.goal, "iteration_limit": args.iterations,
-        "selection_method": "subjective model preference, gated by basic geometric validation",
+        "selection_method": "neutral counterbalanced preference, gated by basic geometry validation",
         "artistic_improvement_verified": False, "iterations": [],
     }
     write_json(report_path, report)
@@ -112,26 +98,47 @@ def main():
                 raise ValueError("Generated scene does not match validated specification.")
             entry.update(status="reviewing", candidate=str(candidate), validation=metrics)
             write_json(report_path, report)
-            sheet = work / "comparison.png"
-            comparison(best / "hero.png", candidate / "hero.png", sheet)
-            entry["comparison_sha256"] = hashlib.sha256(sheet.read_bytes()).hexdigest()
-            print(f"Iteration {i}: Qwen is comparing both renders.", flush=True)
-            reviewed = ask(
-                sheet,
-                "Compare the two labeled renders, PREVIOUS (left) and CANDIDATE (right). "
-                "Choose previous, candidate or tie based on the artistic goal, not novelty alone. "
-                "Explain visible differences and suggest one supported next adjustment. "
-                "Do not infer geometric faults solely from apparent orientation. "
-                f"Goal: {args.goal}. Return JSON with preferred, reason and next_change.",
-                REVIEW_SCHEMA,
+            trials = []
+            entry["comparison_trials"] = trials
+            prompt = (
+                "Compare the two labeled renders LEFT and RIGHT. Neither is identified as newer. "
+                "Choose left, right, or tie by visual quality and the artistic goal. "
+                "Judge visible composition, silhouette, lighting, palette and terrain coherence. "
+                "Do not reward novelty or infer geometric defects without evidence. "
+                f"Goal: {args.goal}. Return JSON with preferred and reason."
             )
-            write_json(work / "review_response.json", reviewed)
-            review = validate_review(answer(reviewed))
-            accepted = review["preferred"] == "candidate"
+            for order, left, right in (
+                ("forward", best, candidate), ("reverse", candidate, best),
+            ):
+                sheet = work / f"comparison-{order}.png"
+                make_sheet(left / "hero.png", right / "hero.png", sheet)
+                print(f"Iteration {i}: Qwen is reviewing {order} order.", flush=True)
+                response = ask(sheet, prompt, AUDIT_SCHEMA)
+                write_json(work / f"review-{order}-response.json", response)
+                preference = parse_preference(answer(response))
+                trials.append({
+                    "order": order,
+                    "image_sha256": hashlib.sha256(sheet.read_bytes()).hexdigest(),
+                    **preference,
+                })
+                write_json(report_path, report)
+            outcome = counterbalanced_result(*(trial["preferred"] for trial in trials))
+            accepted = outcome["consensus"] == "candidate"
             if accepted:
                 best, current = candidate, actual
-            entry.update(status="reviewed", review=review, accepted=accepted, selected=str(best))
-            feedback = review["reason"] + " Next: " + review["next_change"]
+            review = {
+                "preferred": outcome["consensus"],
+                "reason": "Forward: " + trials[0]["reason"] + " Reverse: " + trials[1]["reason"],
+            }
+            entry.update(
+                status="reviewed", review=review, comparison_outcome=outcome,
+                accepted=accepted, selected=str(best),
+            )
+            feedback = (
+                f"Counterbalanced review: {outcome['consensus']}. "
+                f"Forward preference ({outcome['forward_identity']}): {trials[0]['reason']} "
+                f"Reverse preference ({outcome['reverse_identity']}): {trials[1]['reason']}"
+            )
             report["selected"] = str(best)
             write_json(report_path, report)
             print(json.dumps({
