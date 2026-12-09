@@ -20,6 +20,7 @@ from src.grounded_edit import (
     verify_resize,
 )
 from src.scene_plan import validate_scene
+from src.tool_routing import routing_schema, validate_route
 from src.topology_edit import bevel_schema, validate_bevel, verify_bevel
 
 SYSTEM = (
@@ -102,7 +103,8 @@ def main():
     parser.add_argument("--target", required=True, help="Exact target phrase from triad.")
     parser.add_argument("--goal", required=True)
     parser.add_argument("--output", type=Path, help="Optional new experiment directory.")
-    parser.add_argument("--operation", choices=("primitive", "bevel"), default="primitive")
+    parser.add_argument("--operation", choices=("primitive", "bevel", "auto"), default="primitive")
+    parser.add_argument("--expect-operation", choices=("primitive", "bevel", "unsupported"))
     parser.add_argument("--expect-axis", choices=("x", "y", "z"))
     parser.add_argument("--expect-factor", type=float)
     args = parser.parse_args()
@@ -112,6 +114,8 @@ def main():
         parser.error("Resize expectation requires both axis and factor.")
     if args.operation == "bevel" and args.expect_axis is not None:
         parser.error("Resize expectations cannot be combined with bevel.")
+    if args.expect_operation is not None and args.operation != "auto":
+        parser.error("Operation expectation is only for automatic tool selection.")
     run = args.run.resolve(strict=True)
     source, original, image, facts, grounded, interpretation, hashes = load_evidence(run)
     plan = validate_scene(json.dumps(original["plan"]))
@@ -138,6 +142,7 @@ def main():
         "status": "planning", "triad": str(run), "source": str(source),
         "source_hashes": hashes, "goal": args.goal, "target": args.target,
         "authorized_id": authorized["id"], "semantic_accuracy_verified": False,
+        "requested_operation": args.operation,
         "evidence_hashes": {
             name: digest(run / name) for name in (
                 "molmo_review.json", "grounded_review.json", "qwen_response.json",
@@ -162,7 +167,37 @@ def main():
         operation = None
         expected = None
         print("Qwen is planning an edit using Molmo/Blender grounding.", flush=True)
-        if args.operation == "bevel":
+        selected = args.operation
+        if selected == "auto":
+            route_response = ask(
+                image,
+                "Select exactly one available tool for this user goal and grounded object. "
+                "primitive changes location, local dimensions, Euler rotation or color only. "
+                "bevel rounds all edges of an original box while preserving its local extents. "
+                "Choose unsupported when the goal requires an unavailable operation, "
+                "multiple operations or cannot be safely interpreted. Do not approximate an "
+                "unsupported request with unrelated changes. "
+                f"Goal: {args.goal}. Grounded evidence: {json.dumps(evidence)}.",
+                routing_schema(authorized, measured), system=SYSTEM, max_tokens=400,
+            )
+            write_json(output / "route_response.json", route_response)
+            route = validate_route(
+                answer(route_response), authorized, measured, expected=args.expect_operation,
+            )
+            report["tool_route"] = route
+            selected = route["tool"]
+            write_json(path, report)
+            print(f"Qwen selected tool: {selected}", flush=True)
+        report["selected_operation"] = selected
+        if selected == "unsupported":
+            report.update(status="blocked_unsupported", source_unchanged=True)
+            check_hashes(source, hashes)
+            write_json(path, report)
+            print(f"Unsupported goal; no mesh edit executed. Report: {path}", flush=True)
+            return
+        if selected == "bevel" and args.expect_axis is not None:
+            raise ValueError("Selected bevel cannot satisfy a resize postcondition.")
+        if selected == "bevel":
             prompt = (
                 "Choose a single all-edge bevel for the authorized box. Width is a local "
                 "space offset, at most 20% of its smallest dimension. Segments: 1 to 6. "
