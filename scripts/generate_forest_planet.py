@@ -42,12 +42,21 @@ def make_planet(spec):
         ("Highland", (0.27, 0.40, 0.13)),
     ):
         planet.data.materials.append(material(name, color))
+    if spec.terrain_style == "alpine":
+        planet.data.materials.append(material("Rock", (0.26, 0.27, 0.24)))
+        planet.data.materials.append(material("Pale summit", (0.64, 0.67, 0.61)))
     for face in planet.data.polygons:
         mean_radius = sum(planet.data.vertices[i].co.length for i in face.vertices)
         mean_radius /= len(face.vertices)
         face.material_index = 1 if mean_radius < spec.radius * 0.985 else (
             2 if mean_radius > spec.radius * 1.015 else 0
         )
+        if spec.terrain_style == "alpine" and spec.relief > 0:
+            elevation = (mean_radius / spec.radius - 1) / spec.relief
+            if elevation > 0.48:
+                face.material_index = 4
+            elif elevation > 0.22:
+                face.material_index = 3
         face.use_smooth = False
     bpy.context.view_layer.update()
     return planet
