@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, ImageOps
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from direct_forest_revision import answer, ask, read_run, write_json
+
 from src.visual_audit import AUDIT_SCHEMA, counterbalanced_result, parse_preference
 
 
