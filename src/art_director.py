@@ -19,8 +19,18 @@ ART_SCHEMA = {
 }
 
 
+REFERENCE_ART_SCHEMA = {
+    **ART_SCHEMA,
+    "properties": {
+        **ART_SCHEMA["properties"],
+        "ocean_coverage": {"type": "number", "minimum": 0, "maximum": 0.70},
+    },
+    "required": [*ART_SCHEMA["required"], "ocean_coverage"],
+}
+
+
 def validate_art_plan(
-    current: PlanetSpec, raw: str, *, require_change: bool = True,
+    current: PlanetSpec, raw: str, *, require_change: bool = True, reference: bool = False,
 ) -> tuple[PlanetSpec, str]:
     def unique_keys(pairs):
         result = {}
@@ -31,7 +41,8 @@ def validate_art_plan(
         return result
 
     value = json.loads(raw, object_pairs_hook=unique_keys)
-    if not isinstance(value, dict) or set(value) != {*FIELDS, "reason"}:
+    required = set(REFERENCE_ART_SCHEMA["required"] if reference else ART_SCHEMA["required"])
+    if not isinstance(value, dict) or set(value) != required:
         raise ValueError("Unexpected artistic plan fields.")
     reason = value.pop("reason")
     if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 600:
