@@ -1,6 +1,7 @@
 """Calibrate fresh views of a saved candidate without loading an AI model."""
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
