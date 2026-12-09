@@ -61,3 +61,18 @@ def test_reject_no_op():
     })
     with pytest.raises(ValueError, match="No change"):
         validate_art_plan(PlanetSpec(), raw)
+
+
+def test_initial_reference_plan_can_choose_default_spec():
+    raw = json.dumps(PLAN | {
+        "relief": 0.055, "distribution": "uniform", "tree_style": "classic",
+        "palette": "green", "lighting": "soft", "terrain_style": "rolling",
+    })
+    proposed, reason = validate_art_plan(PlanetSpec(), raw, require_change=False)
+    assert proposed == PlanetSpec()
+    assert reason == PLAN["reason"]
+
+
+def test_initial_reference_plan_still_enforces_bounds():
+    with pytest.raises(ValueError):
+        validate_art_plan(PlanetSpec(), json.dumps(PLAN | {"tree_count": 999}), require_change=False)
