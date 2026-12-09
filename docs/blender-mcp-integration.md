@@ -33,7 +33,7 @@ After the smoke test passes, stop any existing llama-server and use the local im
 .\.venv\Scripts\python.exe scripts/run_blender_agent.py --reference "$reference" --goal "Recreate the visible low-poly miniature Earth with blue oceans, raised tan and green continents and varied trees, as editable geometry. Work incrementally." --uvx "$uvx" --server-exe "$llama" --server-model "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M" --steps 5 --output outputs/mcp/planet-001
 ```
 
-Inspect every proposed script before typing YES. Reject anything that does not match the goal or accesses files/network/preferences. The agent does not export or save the live scene automatically yet; save under a new filename after inspection. The Windows smoke-002 test passed: 11 tools were discovered, get_scene_info returned the default cube, camera and light, and look returned a viewport image. Ruff passed and 162 tests passed in 0.52 s. The live agent's generated-code execution and feedback loop remain unverified.
+Inspect every proposed script before typing YES. Reject anything that does not match the goal or accesses files/network/preferences. The agent does not export or save the live scene automatically yet; save under a new filename after inspection. The Windows smoke-002 test passed: 11 tools were discovered, get_scene_info returned the default cube, camera and light, and look returned a viewport image. Ruff passed and 162 tests passed in 0.52 s. The subsequent live planet-001 run verified Qwen-generated code execution and error feedback, but failed the asset reconstruction objective. See the detailed experiment below.
 
 ## Next gates
 
@@ -44,3 +44,28 @@ Inspect every proposed script before typing YES. Reject anything that does not m
 5. Compare the MCP agent against the existing preset baseline on the same reference; then proceed with the original five-scene pilot and controlled benchmark.
 
 No claim of autonomous reference fidelity, collision clearance, full Molmo integration on the MCP path, or proven general-purpose modeling is made yet.
+
+
+## First live Qwen-only reference experiment (planet-001)
+
+Five decisions were approved by the contributor. Four Python calls completed without an exception; one failed because BMFace.calc_normal does not exist. The model created one ocean sphere, displaced its vertices, and twice tried to place vegetation. Both tree attempts produced zero trees; the final attempt reported zero land faces. Material-slot clearing after setting polygon indices is a likely cause of the lost assignments; the original run did not measure the face histogram, so the exact cause is not independently proven. Repeated displacement of shared vertices and modification of the partially changed sphere are also visible in the generated code. The final viewport showed a tiny, dark, spiky sphere, not the intended reference. The server shut down. No final reconstruction, topology validity, collision clearance or autonomous improvement was demonstrated.
+
+## Spatial feedback experiment (next gate)
+
+The same live agent now optionally enables a general measurement and Molmo feedback path with --spatial-feedback --trust-remote-code. The earlier Qwen-only path remains the default. The fixed measurement tool inspects arbitrary base meshes, face material counts, material colors, edge incidence, zero-area faces, world bounds, mesh fingerprints, and triangle counts. Before/after snapshots and deltas are recorded in each step, including partially modified states after execution errors. A no-change mesh result is flagged rather than assumed to be an improvement. Camera or light changes may legitimately leave base meshes unchanged.
+
+The viewport is centered on visible mesh bounds with solid studio lighting and diffuse material color for more useful inspection. It is not a render or calibrated camera. The pinned Molmo worker receives the reference and later viewport images, returns a caption and sparse estimated image points, and releases GPU memory before Qwen starts. The model sees compact observations from both images, measured scene data and previous execution results. Final measurements and a final Molmo observation are saved; the final observation is not a new correction turn. The runner records actual viewport-feedback turns. The enhanced mode uses an 8192-token llama.cpp context (baseline 4096) and repeatedly starts/stops the owned server; local performance and compatibility are unverified.
+
+First test the measurement code against the failed scene before resetting it:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/blender_mcp_smoke.py --uvx "$uvx" --measure --frame --output outputs/mcp/smoke-003
+```
+
+Inspect geometry.json and view.png. Then save or discard the failed scene, create a new unsaved empty scene, and run the same reference and goal with the same five-step limit and the additional flags:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/run_blender_agent.py --reference "$reference" --goal "Recreate the reference image as an editable low-poly miniature Earth, including blue oceans, raised sandy and green continents, varied trees, and attractive studio lighting. Work incrementally and inspect your results." --uvx "$uvx" --server-exe "$llama" --server-model "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M" --steps 5 --spatial-feedback --trust-remote-code --output outputs/mcp/planet-002
+```
+
+This is an integration/engineering comparison, not an isolated Molmo ablation: the enhanced condition also changes the prompt, context size, viewport and measurement feedback. A later controlled study must hold those constant and vary one component at a time. The fixed measurement path is not yet runtime-verified; it measures base meshes, not evaluated modifiers, and does not establish collision clearance, semantic correctness, point-to-mesh grounding, automatic rollback, rendered fidelity or export integrity. Manual approval remains required on the host.
