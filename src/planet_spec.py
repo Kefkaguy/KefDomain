@@ -4,7 +4,6 @@ import math
 import random
 from dataclasses import dataclass
 
-
 ART_CHOICES = {
     "distribution": ("uniform", "groves"),
     "tree_style": ("classic", "varied"),
