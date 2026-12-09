@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from src.blender_bridge import capture, connect_blender, inspect_scene
+from src.live_geometry import frame, measure
 
 
 async def run(args):
@@ -24,6 +25,14 @@ async def run(args):
         scene = await inspect_scene(session, tools, "Inspect the current test scene.")
         (output / "scene.txt").write_text(scene, encoding="utf-8")
         print(scene, flush=True)
+        if args.measure:
+            data = await measure(session, tools, "Measure the current test scene.")
+            (output / "geometry.json").write_text(
+                json.dumps(data, indent=2), encoding="utf-8",
+            )
+            print(f"Measured {data['mesh_objects']} meshes, {data['triangles']} triangles.")
+        if args.frame:
+            await frame(session, tools, "Frame the current test scene for inspection.")
         name = await capture(session, tools, "Inspect the current test scene.", output / "view.png")
         print(f"Visual observation returned by {name}: {output / 'view.png'}", flush=True)
     print("MCP inspection smoke test passed.", flush=True)
@@ -34,6 +43,8 @@ def main():
     parser.add_argument("--uvx", default="uvx")
     parser.add_argument("--port", type=int, default=9876)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--measure", action="store_true")
+    parser.add_argument("--frame", action="store_true")
     asyncio.run(run(parser.parse_args()))
 
 
