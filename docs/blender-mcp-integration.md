@@ -33,11 +33,11 @@ After the smoke test passes, stop any existing llama-server and use the local im
 .\.venv\Scripts\python.exe scripts/run_blender_agent.py --reference "$reference" --goal "Recreate the visible low-poly miniature Earth with blue oceans, raised tan and green continents and varied trees, as editable geometry. Work incrementally." --uvx "$uvx" --server-exe "$llama" --server-model "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M" --steps 5 --output outputs/mcp/planet-001
 ```
 
-Inspect every proposed script before typing YES. Reject anything that does not match the goal or accesses files/network/preferences. The agent does not export or save the live scene automatically yet; save under a new filename after inspection. The smoke and live agent are implemented but not runtime-tested on Windows. Tool discovery and result handling must be verified against the pinned package.
+Inspect every proposed script before typing YES. Reject anything that does not match the goal or accesses files/network/preferences. The agent does not export or save the live scene automatically yet; save under a new filename after inspection. The Windows smoke-002 test passed: 11 tools were discovered, get_scene_info returned the default cube, camera and light, and look returned a viewport image. Ruff passed and 162 tests passed in 0.52 s. The live agent's generated-code execution and feedback loop remain unverified.
 
 ## Next gates
 
-1. Actual MCP connection and image return on the user's Blender 4.5 installation.
+1. Actual MCP connection and image return — verified on the contributor's local installation.
 2. Qwen-generated modeling steps and visual feedback without asset-specific code changes.
 3. Integrate pinned Molmo reference and render observations, measured/calibrated Blender spatial evidence, and existing sequential resource scheduler.
 4. Add controlled checkpoints, independent mesh/triangle/contact checks, GLB reimport, rollback, and isolated unattended execution.
