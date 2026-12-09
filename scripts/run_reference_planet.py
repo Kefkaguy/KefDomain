@@ -194,6 +194,7 @@ def main():
         response = ask(image, prompt, REFERENCE_ART_SCHEMA, max_tokens=800)
         return response
 
+    started = perf_counter()
     save()
     try:
         python_stage(
@@ -265,7 +266,13 @@ def main():
                 continue
             seen.add(signature(proposed))
             entry["rationale"] = rationale
-            candidate, metrics = build(work, proposed, f"iteration_{i:02d}")
+            try:
+                candidate, metrics = build(work, proposed, f"iteration_{i:02d}")
+            except (ValueError, subprocess.CalledProcessError) as exc:
+                entry.update(status="rejected_build", accepted=False, error=str(exc))
+                feedback = "Candidate failed geometry/build validation. See recorded build log."
+                save()
+                continue
             entry.update(candidate=str(candidate), metrics=metrics)
             if not check_budget(metrics, args.triangle_budget):
                 entry.update(status="rejected_budget", accepted=False)
@@ -314,10 +321,11 @@ def main():
                       selected_spec=asdict(current), selected_metrics=read_run(best)[0],
                       accepted_revisions=sum(e.get("accepted", False) for e in report["iterations"]))
     except BaseException as exc:
-        report.update(status="failed", error=str(exc))
+        report.update(status="failed", error=str(exc), total_seconds=round(perf_counter() - started, 3))
         save()
         print(f"Workflow report: {path}", flush=True)
         raise
+    report["total_seconds"] = round(perf_counter() - started, 3)
     save()
     print(json.dumps(report, indent=2), flush=True)
     print(f"Selected scene: {best}", flush=True)
