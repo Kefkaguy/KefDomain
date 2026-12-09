@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 from direct_forest_revision import answer, ask, write_json
 from triad_inspect import digest
 
+from src.color_workflow import verify_color_proposal, verify_color_result
 from src.grounded_edit import (
     apply_grounded_edit,
     authorize_target,
@@ -20,7 +21,6 @@ from src.grounded_edit import (
     verify_resize,
 )
 from src.proposal_retry import validated_proposal
-from src.color_workflow import verify_color_proposal, verify_color_result
 from src.revision_integrity import verify_transition
 from src.scene_plan import validate_scene
 from src.tool_routing import routing_schema, validate_route
