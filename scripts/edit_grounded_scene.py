@@ -1,0 +1,214 @@
+"""Execute a single object edit authorized by a completed triad inspection."""
+
+import argparse
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from direct_forest_revision import answer, ask, write_json
+from triad_inspect import digest
+
+from src.grounded_edit import (
+    apply_grounded_edit,
+    authorize_target,
+    target_schema,
+    verify_candidate,
+    verify_resize,
+)
+from src.scene_plan import validate_scene
+
+SYSTEM = (
+    "You are a spatial modeling agent. Use the supplied grounded object identity and "
+    "Blender measurements. You may modify only the authorized object, not its primitive "
+    "type or ID. Do not infer unsupported semantic or geometric facts. "
+    "Coordinates are Z up; dimensions are full local extents before rotation, "
+    "rotations are Euler degrees and colors are linear RGB values from 0 to 1. "
+    "Return only the requested JSON. Never output code."
+)
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def check_hashes(source, hashes):
+    if set(hashes) != {"scene.blend", "report.json", "hero.png"}:
+        raise ValueError("Missing source artifact hashes.")
+    if any(digest(source / name) != expected for name, expected in hashes.items()):
+        raise ValueError("Source scene artifacts changed; rerun perception.")
+
+
+def load_evidence(run):
+    pipeline = read_json(run / "pipeline_report.json")
+    if pipeline.get("status") != "completed":
+        raise ValueError("Complete both triad stages before editing.")
+    molmo_path = run / "molmo_review.json"
+    molmo = read_json(molmo_path)
+    grounded = read_json(run / "grounded_review.json")
+    if grounded.get("completed") is not True:
+        raise ValueError("Incomplete grounding.")
+    if digest(molmo_path) != grounded["molmo_review_sha256"]:
+        raise ValueError("Molmo observations changed since grounding.")
+    source = Path(molmo["source"]).resolve(strict=True)
+    hashes = molmo["source_hashes"]
+    if source != Path(pipeline["source"]).resolve() or hashes != pipeline["source_hashes"]:
+        raise ValueError("Pipeline source mismatch.")
+    check_hashes(source, hashes)
+    measurements = Path(molmo["measurements"])
+    if digest(measurements) != molmo["measurements_sha256"]:
+        raise ValueError("Measured scene evidence changed.")
+    facts = read_json(measurements)
+    if facts.get("completed") is not True:
+        raise ValueError("Incomplete measured scene.")
+    view = facts["views"][molmo["view"]]
+    image = measurements.parent / view["image"]
+    if not (
+        digest(image) == view["sha256"] == molmo["image_sha256"] == grounded["image_sha256"]
+    ):
+        raise ValueError("Calibrated image hash mismatch.")
+    if view["resolution"] != molmo["resolution"]:
+        raise ValueError("Calibration resolution mismatch.")
+    observed = [(t["target"], t["points"]) for t in molmo["tasks"]]
+    hits = [(t["target"], [p["pixel"] for p in t["points"]]) for t in grounded["tasks"]]
+    if observed != hits or len({t[0] for t in hits}) != len(hits):
+        raise ValueError("Grounded targets or pixels do not match Molmo observations.")
+    raw_interpretation = json.loads(answer(read_json(run / "qwen_response.json")))
+    if raw_interpretation != pipeline["interpretation"]:
+        raise ValueError("Saved interpretation differs from Qwen response.")
+    original = read_json(source / "report.json")
+    if original.get("passed") is not True or original.get("completed") is not True:
+        raise ValueError("Expected a validated source scene.")
+    return source, original, image, facts, grounded, raw_interpretation, hashes
+
+
+def run_blender(blender, script, arguments, log_path):
+    with log_path.open("w", encoding="utf-8") as log:
+        subprocess.run(
+            [str(blender), "--background", "--factory-startup", "--python-exit-code", "1",
+             "--python", str(ROOT / "scripts" / script), "--", *arguments],
+            cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300,
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run", type=Path, required=True, help="Completed triad directory.")
+    parser.add_argument("--blender", type=Path, required=True)
+    parser.add_argument("--target", required=True, help="Exact target phrase from triad.")
+    parser.add_argument("--goal", required=True)
+    parser.add_argument("--expect-axis", choices=("x", "y", "z"))
+    parser.add_argument("--expect-factor", type=float)
+    args = parser.parse_args()
+    if not 1 <= len(args.goal.strip()) <= 1000:
+        parser.error("Goal length must be 1 to 1000 characters.")
+    if (args.expect_axis is None) != (args.expect_factor is None):
+        parser.error("Resize expectation requires both axis and factor.")
+    run = args.run.resolve(strict=True)
+    source, original, image, facts, grounded, interpretation, hashes = load_evidence(run)
+    plan = validate_scene(json.dumps(original["plan"]))
+    authorized = authorize_target(plan, grounded["tasks"], interpretation, args.target)
+    # The target gate runs before contacting Qwen or launching Blender.
+    print(f"Grounded target: {args.target} -> {authorized['id']}", flush=True)
+    blender = args.blender.resolve(strict=True)
+    if not blender.is_file():
+        parser.error("Expected Blender executable.")
+    base = ROOT / "outputs" / "grounded_edits"
+    base.mkdir(parents=True, exist_ok=True)
+    output = Path(tempfile.mkdtemp(prefix="run-", dir=base))
+    path = output / "grounded_edit_report.json"
+    report = {
+        "status": "planning", "triad": str(run), "source": str(source),
+        "source_hashes": hashes, "goal": args.goal, "target": args.target,
+        "authorized_id": authorized["id"], "semantic_accuracy_verified": False,
+        "evidence_hashes": {
+            name: digest(run / name) for name in (
+                "molmo_review.json", "grounded_review.json", "qwen_response.json",
+                "pipeline_report.json",
+            )
+        },
+    }
+    write_json(path, report)
+    try:
+        measured = next(o for o in facts["objects"] if o["id"] == authorized["id"])
+        task = next(t for t in grounded["tasks"] if t["target"] == args.target)
+        evidence = {
+            "target": args.target,
+            "authorized_object": authorized,
+            "measured_dimensions": measured["local_dimensions"],
+            "world_aabb_min": measured["world_aabb_min"],
+            "world_aabb_max": measured["world_aabb_max"],
+            "local_z_axis_world": measured["local_z_axis_world"],
+            "ray_hits": task["points"],
+        }
+        prompt = (
+            "Inspect the actual render and apply the user goal only to the authorized object. "
+            "Return object (its complete revised spec: id, primitive, location, dimensions, "
+            "rotation_deg, color) and reason. Preserve all attributes not requested to change. "
+            "The model must calculate any requested new dimensions. Do not add or delete objects. "
+            f"Goal: {args.goal}. Grounded evidence: {json.dumps(evidence, separators=(',', ':'))}."
+        )
+        print("Qwen is planning an edit using Molmo/Blender grounding.", flush=True)
+        response = ask(image, prompt, target_schema(authorized), system=SYSTEM, max_tokens=800)
+        write_json(output / "model_response.json", response)
+        revised, changes = apply_grounded_edit(plan, authorized, answer(response))
+        proposed = next(o for o in revised["objects"] if o["id"] == authorized["id"])
+        expected = None
+        if args.expect_axis is not None:
+            expected = verify_resize(authorized, proposed, args.expect_axis, args.expect_factor)
+        write_json(output / "plan.json", revised)
+        report.update(
+            status="executing", changes=changes, proposed_object=proposed,
+            expected_dimensions=expected,
+        )
+        write_json(path, report)
+        print(json.dumps({"changes": changes, "proposed_object": proposed}, indent=2), flush=True)
+        check_hashes(source, hashes)
+        candidate = output / "candidate"
+        print("Blender is editing the authorized object in a separate scene.", flush=True)
+        run_blender(
+            blender, "build_scene.py",
+            ["--plan", str(output / "plan.json"), "--output-dir", str(candidate),
+             "--source-dir", str(source)],
+            output / "blender.log",
+        )
+        actual = read_json(candidate / "report.json")
+        verified = verify_candidate(original, actual, revised, authorized["id"], expected)
+        report.update(status="geometry_validated", verification=verified, candidate=str(candidate))
+        write_json(path, report)
+        print("Geometry postconditions passed. Rendering calibrated candidate views.", flush=True)
+        views = output / "candidate_views"
+        run_blender(
+            blender, "measure_scene_views.py",
+            ["--source-dir", str(candidate), "--output-dir", str(views)],
+            output / "views.log",
+        )
+        view_name = read_json(run / "molmo_review.json")["view"]
+        new_facts = read_json(views / "measurements.json")
+        new_view = new_facts["views"][view_name]
+        new_image = views / new_view["image"]
+        if new_facts.get("completed") is not True or digest(new_image) != new_view["sha256"]:
+            raise ValueError("Candidate inspection incomplete.")
+        check_hashes(source, hashes)
+        if any(digest(run / name) != h for name, h in report["evidence_hashes"].items()):
+            raise ValueError("Triad evidence changed during editing.")
+        report.update(
+            status="completed", source_unchanged=True,
+            candidate_view=str(new_image), candidate_view_sha256=digest(new_image),
+            note="Measured resize and protected geometry checks are not collision or safety tests.",
+        )
+        write_json(path, report)
+        print(json.dumps(report, indent=2), flush=True)
+    except Exception as exc:
+        report.update(status="failed", error=str(exc))
+        write_json(path, report)
+        print(f"Grounded edit report: {path}", flush=True)
+        raise
+    print(f"Grounded edit report: {path}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
