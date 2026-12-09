@@ -20,6 +20,7 @@ from src.grounded_edit import (
     verify_resize,
 )
 from src.proposal_retry import validated_proposal
+from src.color_workflow import verify_color_proposal, verify_color_result
 from src.revision_integrity import verify_transition
 from src.scene_plan import validate_scene
 from src.tool_routing import routing_schema, validate_route
@@ -108,6 +109,8 @@ def main():
     parser.add_argument("--operation", choices=("primitive", "bevel", "auto"), default="primitive")
     parser.add_argument("--expect-operation", choices=("primitive", "bevel", "unsupported"))
     parser.add_argument("--repair-from", type=Path, help="Prior failed bevel edit directory.")
+    parser.add_argument("--color-only", action="store_true")
+    parser.add_argument("--expect-id")
     parser.add_argument("--expect-axis", choices=("x", "y", "z"))
     parser.add_argument("--expect-factor", type=float)
     args = parser.parse_args()
@@ -119,6 +122,8 @@ def main():
         parser.error("Resize expectations cannot be combined with bevel.")
     if args.expect_operation is not None and args.operation != "auto":
         parser.error("Operation expectation is only for automatic tool selection.")
+    if args.color_only and (args.operation == "bevel" or args.expect_axis is not None):
+        parser.error("Color-only mode cannot be combined with bevel or resize.")
     run = args.run.resolve(strict=True)
     source, original, image, facts, grounded, interpretation, hashes = load_evidence(run)
     plan = validate_scene(json.dumps(original["plan"]))
@@ -126,6 +131,8 @@ def main():
         authorized = authorize_target(plan, grounded["tasks"], interpretation, args.target)
     except ValueError as exc:
         parser.error(str(exc))
+    if args.expect_id is not None and authorized["id"] != args.expect_id:
+        parser.error("Grounded ID disagrees with the planned target.")
     if args.operation == "bevel" and authorized["primitive"] != "box":
         parser.error("Bevel currently supports original box meshes only.")
     # The target gate runs before contacting Qwen or launching Blender.
@@ -145,7 +152,7 @@ def main():
         "status": "planning", "triad": str(run), "source": str(source),
         "source_hashes": hashes, "goal": args.goal, "target": args.target,
         "authorized_id": authorized["id"], "semantic_accuracy_verified": False,
-        "requested_operation": args.operation,
+        "requested_operation": args.operation, "color_only": args.color_only,
         "evidence_hashes": {
             name: digest(run / name) for name in (
                 "molmo_review.json", "grounded_review.json", "qwen_response.json",
@@ -200,6 +207,8 @@ def main():
             write_json(path, report)
             print(f"Unsupported goal; no mesh edit executed. Report: {path}", flush=True)
             return
+        if args.color_only and selected != "primitive":
+            raise ValueError("Color-only mode permits only primitive attribute edits.")
         if selected == "bevel" and args.expect_axis is not None:
             raise ValueError("Selected bevel cannot satisfy a resize postcondition.")
         if selected == "bevel":
@@ -274,10 +283,14 @@ def main():
                 "Do not add or delete objects. "
                 f"Goal: {args.goal}. Grounded evidence: {json.dumps(evidence)}."
             )
+            if args.color_only:
+                prompt += " Change ONLY color. Copy all other attributes exactly."
             response = ask(image, prompt, target_schema(authorized), system=SYSTEM, max_tokens=800)
             write_json(output / "model_response.json", response)
             revised, changes = apply_grounded_edit(plan, authorized, answer(response))
             proposed = next(o for o in revised["objects"] if o["id"] == authorized["id"])
+            if args.color_only:
+                verify_color_proposal(authorized, proposed)
             if args.expect_axis is not None:
                 expected = verify_resize(authorized, proposed, args.expect_axis, args.expect_factor)
         write_json(output / "plan.json", revised)
@@ -305,6 +318,8 @@ def main():
         verified["revision_integrity"] = verify_transition(
             original, actual, authorized["id"], hashes,
         )
+        if args.color_only:
+            verified["color_only"] = verify_color_result(actual, revised)
         report.update(status="geometry_validated", verification=verified, candidate=str(candidate))
         write_json(path, report)
         print("Geometry postconditions passed. Rendering calibrated candidate views.", flush=True)
