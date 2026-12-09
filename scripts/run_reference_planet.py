@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from direct_forest_revision import answer, ask, read_run, write_json
 
-from src.art_director import ART_SCHEMA, validate_art_plan
+from src.art_director import REFERENCE_ART_SCHEMA, validate_art_plan
 from src.model_runtime import owned_server, require_free_port, server_command
 from src.planet_spec import PlanetSpec
 from src.visual_audit import AUDIT_SCHEMA, counterbalanced_result, parse_preference
@@ -178,18 +178,20 @@ def main():
     def plan_from(image, current, evidence, *, initial=False):
         prompt = (
             "Use the reference appearance, user goal, and uncertain Molmo observations. "
-            "Design a supported low-poly forest planet. Return all seven editable fields "
+            "Design a supported low-poly forest planet. Return all eight editable fields "
             "and a short rationale. tree_count 20..150; relief 0..0.12 of radius; "
             "distribution uniform/groves; tree_style classic/varied; palette green/autumn; "
             "lighting soft/cinematic; terrain_style rolling/alpine. "
-            "No oceans, custom shapes or unsupported tools are available in this version. "
+            "ocean_coverage: target angular fraction 0 for dry, up to 0.70 for blue seas, "
+            "with raised sandy/green procedural continents and inland vegetation. "
+            "No literal geographic maps, custom shapes or unsupported tools. "
             "Do not invent hidden geometry. Preserve seed, radius, subdivisions and spacing. "
             f"Goal: {args.goal}. Current: {signature(current)}. "
             f"Observations: {json.dumps(evidence, ensure_ascii=False)}. "
             + ("Choose the initial specification." if initial else
                "Propose a meaningful correction toward the reference, changing at least one field.")
         )
-        response = ask(image, prompt, ART_SCHEMA, max_tokens=800)
+        response = ask(image, prompt, REFERENCE_ART_SCHEMA, max_tokens=800)
         return response
 
     save()
@@ -222,7 +224,7 @@ def main():
             response = plan_from(reference, PlanetSpec(), ref_evidence, initial=True)
             write_json(initial / "model_response.json", response)
             current, reason = validate_art_plan(
-                PlanetSpec(), answer(response), require_change=False,
+                PlanetSpec(), answer(response), require_change=False, reference=True,
             )
         best, metrics = build(initial, current, "initial")
         if not check_budget(metrics, args.triangle_budget):
@@ -250,7 +252,7 @@ def main():
                 )
                 write_json(work / "plan_response.json", response)
                 try:
-                    proposed, rationale = validate_art_plan(current, answer(response))
+                    proposed, rationale = validate_art_plan(current, answer(response), reference=True)
                 except ValueError as exc:
                     entry.update(status="rejected_plan", error=str(exc))
                     feedback = f"Previous proposal rejected: {exc}"
