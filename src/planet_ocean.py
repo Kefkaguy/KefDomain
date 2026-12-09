@@ -60,6 +60,10 @@ def coast_mesh(directions, faces, spec):
     positions = []
     for direction, score in zip(directions, scores, strict=True):
         elevation = math.sqrt(min(1.0, max(0.0, score) / 0.8))
+        if spec.terrain_style == "alpine":
+            x, y, z = direction
+            ridge = 1 - abs(math.sin(3.5 * x + 2 * y - z + spec.seed * 0.013))
+            elevation *= 0.50 + 0.50 * ridge**3
         radius = spec.radius * (1 + spec.relief * elevation)
         positions.append(tuple(radius * v for v in direction))
     crossings = {}
@@ -98,6 +102,7 @@ def coast_mesh(directions, faces, spec):
 def angular_area(a, b, c):
     """Solid angle of a spherical triangle, in steradians."""
     a, b, c = unit(a), unit(b), unit(c)
+
     def dot(u, v):
         return sum(x * y for x, y in zip(u, v, strict=True))
 
