@@ -1,4 +1,8 @@
-from src.grounding_contract import summarize_grounding, valid_points
+import json
+
+import pytest
+
+from src.grounding_contract import summarize_grounding, valid_points, validate_interpretation
 
 
 def test_points_reject_invalid_coordinates_and_image_index():
@@ -24,3 +28,17 @@ def test_grounding_coverage_is_not_semantic_accuracy():
     assert result["targets_with_hits"] == 2
     assert result["unique_object_ids"] == ["seat"]
     assert result["semantic_accuracy_verified"] is False
+
+
+def test_target_specific_grounding():
+    tasks = [{"target": "surface", "points": [{"object_id": "seat"}]}]
+    review = {
+        "findings": [{"target": "surface", "object_id": "seat", "observation": "Visible."}],
+        "summary": "One grounded target.",
+    }
+    assert validate_interpretation(json.dumps(review), tasks) == review
+    review["findings"][0]["object_id"] = "leg"
+    with pytest.raises(ValueError, match="not grounded"):
+        validate_interpretation(json.dumps(review), tasks)
+    review["findings"][0]["object_id"] = "unresolved"
+    assert validate_interpretation(json.dumps(review), tasks) == review
