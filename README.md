@@ -56,7 +56,7 @@ Enable the addon in Blender, start its loopback server on port 9876, and keep a 
 .\.venv\Scripts\python.exe scripts/blender_mcp_smoke.py --uvx "$uvx" --output outputs/mcp/smoke-001
 ```
 
-See [Blender MCP integration and live agent instructions](docs/blender-mcp-integration.md) for the next reference-driven modeling command, safety boundaries and acceptance gates. The new agent uses approval by default; unattended generated code requires external OS isolation. The smoke-002 runtime test discovered 11 tools, inspected the default cube scene, and captured a viewport image using look. Model-generated writes subsequently ran in planet-001, but the reference reconstruction failed. The enhanced --spatial-feedback path now integrates generic measured geometry and pinned Molmo reference/viewport observations; test it locally before further expansion. Controlled checkpoints, calibrated grounding, collision checks and export/reimport remain pending—not more object-specific generators.
+See [Blender MCP integration and live agent instructions](docs/blender-mcp-integration.md) for the next reference-driven modeling command, safety boundaries and acceptance gates. The new agent uses approval by default; unattended generated code requires external OS isolation. The smoke-002 runtime test discovered 11 tools, inspected the default cube scene, and captured a viewport image using look. Model-generated writes subsequently ran in planet-001, but the reference reconstruction failed. The enhanced --spatial-feedback path now integrates generic measured geometry and pinned Molmo reference/viewport observations. Standalone mathematical inspection passed smoke-005; the combined run is next. Controlled checkpoints, calibrated grounding, collision checks and export/reimport remain pending—not more object-specific generators.
 
 ## What we have accomplished
 
@@ -67,7 +67,8 @@ See [Blender MCP integration and live agent instructions](docs/blender-mcp-integ
 | Headless Blender | Verified | Mesh creation, rendering, geometric checks and GLB export |
 | Upstream Blender MCP bridge | Read-only smoke test verified | 11 tools discovered; default cube scene inspected; viewport image returned by look |
 | Qwen-driven live MCP modeling loop | Execution verified; reconstruction failed | 4/5 calls without exceptions, one final mesh, no trees; five-step limit reached |
-| Live Molmo and mathematical feedback | Implemented, runtime test pending | Generic topology/material measurement, before/after mesh deltas, sequential model swapping and improved viewport framing; initial measurement rejected by safe mode, host-side SHA-256 fix pending runtime verification |
+| Live mathematical inspection | Verified on failed Earth fixture | smoke-005: 482 vertices, 992 edges, 512 faces, 960 triangles, all faces assigned Ocean, no counted edge/area defects; host-side SHA-256 returned with safe mode enabled |
+| Combined live Molmo and mathematical feedback | Implemented, runtime test pending | Sequential model swapping, measured mesh deltas and reference/viewport observations |
 | Procedural forest planet | Verified | Editable multi-view scene with 70 trees and saved spatial memory |
 | Molmo-to-Blender grounding | Verified on a fixture | Five distinct visible trees resolved to actual mesh IDs |
 | Multimodal Qwen planning | Verified | Local model analyzed actual renders and returned validated plans |
@@ -140,7 +141,7 @@ The project remains Python-first, Blender-first, model-independent and evidence-
 | --- | --- |
 | Phase 0 / v0.0.1 — feasibility | Most baseline checks verified; 4-bit/8 GB, provider configuration, exact model hashes pending; read-only MCP smoke test passed |
 | Phase 1 — mathematics | Terrain and scatter operational; oceans and coastline-aware scatter implemented pending runtime verification; collision/contact, degenerate geometry/material checks and planet export/reimport remain |
-| Phase 2 / v0.1 — autonomous multi-model agent | Reference loop executed; visual quality did not meet objective. **Current gate:** verify Qwen-generated MCP modeling operations, integrate Molmo and generic verification, then rerun the reference and five-scene pilot |
+| Phase 2 / v0.1 — autonomous multi-model agent | Reference loop executed; visual quality did not meet objective. **Current gate:** Qwen-only modeling and standalone mathematical inspection verified; run combined Molmo/Qwen/MCP/measurement reference experiment, then close remaining verification and five-scene pilot gates |
 | Phase 3 / v0.2 — spatial verification and memory | Multi-view grounding, bounded editing and persistent mesh revisions demonstrated on fixtures; reference-aware correction quality still unverified |
 | v0.3 — research infrastructure | Independent ground truth, reproducible datasets/configurations, metrics and failure accounting |
 | v0.4 — controlled benchmark | Five configurations, start with 25 pilot runs; scale to 450 only if justified; paired statistical comparisons and negative results |
