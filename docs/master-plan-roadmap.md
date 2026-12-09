@@ -12,7 +12,7 @@ Generic bench and crate experiments validated reusable mechanisms earlier than t
 
 - Verified: repository, isolated Python, CUDA BF16 inference on RTX 5060 Ti 16 GB, pinned Molmo pointing/segmentation, headless Blender 4.5 LTS, smoke export/reimport, local multimodal llama.cpp structured responses.
 - Partial: Molmo numerical depth/normals were not valid on one synthetic fixture; real-image control yielded numbers, not accuracy validation. 4-bit and 8 GB support unverified. Record exact reasoning checkpoint/projector hashes, dependency lock and reproducibility metadata.
-- Pending: configurable reasoning provider endpoint/capabilities; Blender MCP adapter remains deferred rather than claiming it is implemented. Headless Blender is the currently verified execution backend.
+- Pending: configurable reasoning provider endpoint/capabilities; The upstream Blender MCP adapter and live Qwen modeling loop are implemented, pending local runtime verification. Restoring this original Phase 0 gate is the immediate priority. Headless Blender remains the verified deterministic backend.
 
 ## Phase 1: mathematical foundation
 
@@ -20,13 +20,17 @@ Generic bench and crate experiments validated reusable mechanisms earlier than t
 - Missing: ocean geometry, terrain-water classification, coastline-aware scatter, exact unintended intersection detection, degenerate-face/material checks, enforceable geometry budget before release, full planet GLB reimport verification. Distinguish intended trunk/terrain and trunk/crown contact from unintended intersections. Do not assume basic anchor checks establish collision freedom.
 - Existing geometry lives in src/planet_spec.py and scripts/generate_forest_planet.py. Extend those modules; do not create duplicate generators solely to match proposed directory names.
 
-## Phase 2: complete reference-driven loop (current gate)
+## Phase 2: complete reference-driven loop (preset baseline and live MCP agent)
 
 scripts/run_reference_planet.py now reuses the existing planet spec, generator, Molmo review, Blender ray grounding, managed Qwen server and counterbalanced review policy. It takes an image and goal, copies a bounded normalized PNG, hashes both original and copy, gathers uncertain Molmo observations, asks Qwen to produce a validated initial plan, builds a scene, reviews and grounds its render, and attempts one to five reference-directed corrections. A candidate must pass the existing geometry checks and triangle budget; only a consistent preference in both comparison orders can replace the incumbent. All attempted candidates and reports stay isolated.
 
 The first runtime experiment should use a clear forest planet with visible vegetation, no required oceans, no complex buildings and a roughly matching isometric framing. A render from the existing generator can test plumbing but cannot establish generalization. Prefer an independently authored image that the contributor has permission to use. The current implementation uses a single reference view and sparse Molmo points, not calibrated external camera reconstruction, segmentation-based similarity, or an independent human evaluator. A successful run may retain the initial scene if no candidate wins; that is a valid outcome but not proof of improvement.
 
-Next gates, in order:
+The initial preset-driven pilot completed with poor resemblance and zero of two accepted revisions. Procedural ocean geometry was added but has not been runtime-tested. These are optional baselines; the primary agent must generate new Blender operations at runtime through the upstream MCP interface. See [Blender MCP integration](blender-mcp-integration.md).
+
+**Immediate gates:** verify live MCP inspection and screenshots; verify Qwen-generated modeling steps on the same reference; integrate Molmo and calibrated geometry feedback, safe checkpoints and rollback. The original v0.1 planet remains the acceptance fixture, not a hardcoded asset recipe.
+
+Remaining release gates after MCP integration:
 1. Run the reference workflow locally; confirm source integrity, full reports and exports; record failures or no improvement.
 2. Finish the missing Phase 1 geometry checks and ocean/coastline features required by the full planet scope. Test against deliberately defective fixtures and intended contact cases.
 3. Consolidate the provider and spatial observation interfaces, scene memory, configuration and resource logs. Complete export/reimport verification and bounded recovery. Add standardized reference metrics and evaluate visual correspondence across views where available.
