@@ -5,6 +5,14 @@ import random
 from dataclasses import dataclass
 
 
+ART_CHOICES = {
+    "distribution": ("uniform", "groves"),
+    "tree_style": ("classic", "varied"),
+    "palette": ("green", "autumn"),
+    "lighting": ("soft", "cinematic"),
+}
+
+
 @dataclass(frozen=True)
 class PlanetSpec:
     seed: int = 42
@@ -13,8 +21,16 @@ class PlanetSpec:
     relief: float = 0.055
     tree_count: int = 70
     min_chord: float = 0.20
+    distribution: str = "uniform"
+    tree_style: str = "classic"
+    palette: str = "green"
+    lighting: str = "soft"
 
     def __post_init__(self):
+        for key, choices in ART_CHOICES.items():
+            value = getattr(self, key)
+            if not isinstance(value, str) or value not in choices:
+                raise ValueError(f"{key} must be one of {choices}.")
         for key, low, high in (
             ("seed", 0, 2**32 - 1), ("subdivisions", 3, 6), ("tree_count", 0, 300),
         ):
@@ -51,6 +67,13 @@ def scatter_directions(spec):
         azimuth = rng.uniform(0, math.tau)
         radial = math.sqrt(max(0, 1 - z * z))
         candidate = (radial * math.cos(azimuth), radial * math.sin(azimuth), z)
+        if spec.distribution == "groves":
+            x, y, z = candidate
+            phase = (spec.seed % 1000) * 0.03
+            field = (math.sin(4 * x + phase) * math.cos(4 * y) + math.sin(4 * z)) / 2
+            density = 0.12 + 0.88 * ((field + 1) / 2) ** 3
+            if rng.random() > density:
+                continue
         if all(math.dist(candidate, p) >= spec.min_chord for p in points):
             points.append(candidate)
     raise ValueError(f"Cannot place {spec.tree_count} trees at requested spacing; got {len(points)}.")
