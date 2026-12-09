@@ -1,18 +1,21 @@
 """Execute an allowlisted primitive scene plan in an isolated Blender process."""
 
 import argparse
+import hashlib
 import json
 import math
 import sys
 from collections import Counter
 from pathlib import Path
 
+import bmesh
 import bpy
 from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from src.scene_plan import validate_scene
+from src.topology_edit import validate_bevel
 
 
 def create_mesh(spec):
@@ -124,6 +127,78 @@ def edit_existing(source, plan):
     return objects
 
 
+def mesh_fingerprint(obj):
+    """Hash the mesh coordinates/connectivity and transform of a protected object."""
+    data = {
+        "vertices": [list(v.co) for v in obj.data.vertices],
+        "edges": [list(e.vertices) for e in obj.data.edges],
+        "faces": [list(p.vertices) for p in obj.data.polygons],
+        "matrix": [list(row) for row in obj.matrix_world],
+    }
+    return hashlib.sha256(json.dumps(data, separators=(",", ":")).encode()).hexdigest()
+
+
+def mesh_volume(obj):
+    mesh = bmesh.new()
+    try:
+        mesh.from_mesh(obj.data)
+        if not all(e.is_manifold for e in mesh.edges):
+            raise ValueError("Expected closed manifold mesh edges.")
+        return mesh.calc_volume(signed=False)
+    finally:
+        mesh.free()
+
+
+def apply_bevel(objects, plan, raw):
+    """Bake an allowlisted all-edge bevel on one original box mesh."""
+    value = json.loads(raw)
+    target = next((s for s in plan["objects"] if s["id"] == value.get("object_id")), None)
+    if target is None:
+        raise ValueError("Unknown topology target.")
+    operation = validate_bevel(raw, target)
+    obj = next(o for o in objects if o.get("kefdomain_id") == target["id"])
+    if (
+        len(obj.data.vertices) != 8 or len(obj.data.edges) != 12
+        or len(obj.data.polygons) != 6
+        or any(len(p.vertices) != 4 for p in obj.data.polygons)
+    ):
+        raise ValueError("Bevel requires an original six-face box.")
+    protected = {
+        o.get("kefdomain_id"): mesh_fingerprint(o) for o in objects if o != obj
+    }
+    volume_before = mesh_volume(obj)
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    modifier = obj.modifiers.new(name="KefDomainBevel", type="BEVEL")
+    modifier.affect = "EDGES"
+    modifier.offset_type = "OFFSET"
+    modifier.width = operation["width"]
+    modifier.segments = operation["segments"]
+    modifier.limit_method = "NONE"
+    modifier.use_clamp_overlap = True
+    if "FINISHED" not in bpy.ops.object.modifier_apply(modifier=modifier.name):
+        raise RuntimeError("Blender could not apply bevel.")
+    obj.data.update()
+    bpy.context.view_layer.update()
+    verification = {
+        "before_vertices": 8, "after_vertices": len(obj.data.vertices),
+        "after_faces": len(obj.data.polygons),
+        "before_volume": volume_before, "after_volume": mesh_volume(obj),
+        "protected_mesh_fingerprints_unchanged": all(
+            mesh_fingerprint(o) == protected[o.get("kefdomain_id")]
+            for o in objects if o != obj
+        ),
+    }
+    if (
+        verification["after_vertices"] <= 8 or verification["after_faces"] <= 6
+        or not 0 < verification["after_volume"] < volume_before
+        or not verification["protected_mesh_fingerprints_unchanged"]
+    ):
+        raise ValueError("Bevel failed mesh postconditions.")
+    return operation, verification
+
+
 def setup_render(records):
     low = Vector([min(r["world_aabb_min"][i] for r in records) for i in range(3)])
     high = Vector([max(r["world_aabb_max"][i] for r in records) for i in range(3)])
@@ -170,10 +245,19 @@ def main():
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--source-dir", type=Path)
+    parser.add_argument("--bevel-plan", type=Path)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
     if not bpy.app.background:
         raise RuntimeError("Use isolated background Blender.")
     plan = validate_scene(args.plan.read_text(encoding="utf-8"))
+    if args.bevel_plan and not args.source_dir:
+        parser.error("Bevel requires a saved source scene.")
+    if args.bevel_plan:
+        original = json.loads(
+            (args.source_dir / "report.json").read_text(encoding="utf-8")
+        )
+        if plan != validate_scene(json.dumps(original["plan"])):
+            raise ValueError("Bevel must preserve the original primitive specification.")
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=False)
     if args.source_dir:
@@ -182,8 +266,15 @@ def main():
         bpy.ops.wm.read_factory_settings(use_empty=True)
         objects = [create_mesh(spec) for spec in plan["objects"]]
     bpy.context.view_layer.update()
-    records = [inspect(obj, spec) for obj, spec in zip(objects, plan["objects"])]
+    topology = {}
+    if args.bevel_plan:
+        operation, verification = apply_bevel(
+            objects, plan, args.bevel_plan.read_text(encoding="utf-8"),
+        )
+        topology = {"topology_operation": operation, "topology_verification": verification}
+    records = [inspect(obj, spec) for obj, spec in zip(objects, plan["objects"], strict=True)]
     report = {
+        **topology,
         "schema_version": 1, "source": "blender_measured_geometry",
         "passed": all(not item["issues"] for item in records),
         "completed": False, "objects": records, "object_count": len(records),
