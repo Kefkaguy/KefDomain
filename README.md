@@ -4,7 +4,7 @@
 
 KefDomain investigates whether a reasoning model, specialized visual perception, and a deterministic 3D engine can cooperate to construct editable scenes, inspect their geometry, and correct their own mistakes. The long-term objective is a general-purpose, model-independent spatial agent, rather than a collection of asset-specific generators.
 
-**Status:** Research prototype / pre-alpha. The Qwen–Blender modeling loop is working locally. A staged Molmo → Blender → Qwen inspection has now completed end to end, with two of three targets grounded and the third explicitly unresolved.
+**Status:** Research prototype / pre-alpha. The Qwen–Blender modeling loop is working locally. A staged Molmo → Blender → Qwen inspection has now completed end to end, with two of three targets grounded and the third explicitly unresolved. The first perception-grounded object resize and unresolved-target rejection also passed.
 
 ## Architecture
 
@@ -22,7 +22,7 @@ flowchart TD
     R --> K
 ```
 
-The diagram shows the intended combined architecture. The Qwen–Blender modeling loop and the staged Molmo → Blender → Qwen inspection path have both completed local experiments. The complete cross-model modeling loop remains pending. Reference-image reconstruction and autonomous cross-model editing remain research goals.
+The diagram shows the intended combined architecture. The Qwen–Blender modeling loop and the staged Molmo → Blender → Qwen inspection path have both completed local experiments. A staged single-object grounded edit has also succeeded. Fully automatic orchestration, iterative cross-model correction and external reference reconstruction remain research goals.
 
 | Component | Responsibility |
 | --- | --- |
@@ -50,8 +50,9 @@ Blender is authoritative for geometry it can measure. AI-generated captions, poi
 | Saved-scene editing | Verified | Existing bench objects resized and repositioned; source artifacts preserved |
 | Multi-view spatial inspection | Verified | Qwen correctly identified seating-facing view and backrest tilt from measured axes |
 | Three-component inspection | Verified on one fixture | Two correct target IDs, one unresolved target, source preserved |
-| Grounded single-object editing | Implemented, runtime test pending | Target-specific authorization, Qwen edit, Blender measurements and protected-object checks |
-| Automatic model switching and unified tool agent | Pending | Current triad requires a manual model-server handoff |
+| Grounded single-object editing | Verified on one fixture | Seat width 6 → 7.2; five protected geometry summaries unchanged; unresolved leg edit blocked |
+| Managed sequential model handoff | Implemented, runtime test pending | One command runs Molmo, Blender grounding, owned Qwen server, and grounded editor |
+| Unified tool agent | Pending | General-purpose dynamic tool selection and iterative re-perception |
 | Reference-driven reconstruction | Pending | No external-image reconstruction demonstrated |
 | General topology editing and scientific benchmarking | Pending | Current generic engine is primitive-based |
 
@@ -72,6 +73,7 @@ These are individual local experiments, not population-level benchmarks.
 | Generic editing | Leg height reduced from 4.35 to 2.10 scene units; seat top lowered from 4.65 to 2.40; original files preserved |
 | Multi-view review | Correctly selected positive-Y view and interpreted backrest axis [0, -0.1736, 0.9848] as backward tilt |
 | First triad inspection | 2/3 targets localized to expected IDs, 2/2 returned pixels grounded, unresolved leg retained; Qwen interpretation completed |
+| Grounded resize | Measured width 7.199999809265137, target postcondition passed, source unchanged; unresolved target correctly rejected |
 | Latest reported unit-test run | 85/85 passed in 0.40 s; two Ruff findings subsequently fixed in Git, recheck pending |
 
 A key research finding is that successful execution does not imply successful reasoning. The model initially misread the bench's orientation from a rear-facing render. Supplying multiple calibrated views and measured object axes corrected the error on that example. Likewise, neutral comparison contradicted earlier artistic selections. These findings motivate independent verification rather than reliance on model self-assessment.
@@ -100,7 +102,7 @@ Full collision detection, structural stability, general manifold/topology valida
 | 6. Scientific evaluation | Establish fixed datasets, independent ground truth, repeated trials, latency/VRAM tracking, baselines and ablation studies; evaluate fidelity, geometric validity, task completion and failure modes |
 | 7. Usability and distribution | Consolidate CLI/tool interface, dependency locking, documentation, portable setup, licensing and release criteria |
 
-The forest planet and bench are experimental fixtures, not the final product. The next immediate gate is runtime verification of the implemented [grounded single-object editor](docs/grounded-edit-experiment.md), which uses Molmo/Blender evidence to constrain Qwen's object-level operations. Later controlled comparisons must establish whether the perception model improves results.
+The forest planet and bench are experimental fixtures, not the final product. The grounded single-object edit gate has passed. The next immediate gate is runtime verification of the [managed model handoff](docs/managed-model-handoff.md), which automates sequential inference and grounded execution. Later controlled comparisons must establish whether the perception model improves results.
 
 ### Research hypothesis
 
@@ -171,7 +173,7 @@ Once perception and grounding succeed, restart llama-server and execute:
 .\.venv\Scripts\python.exe scripts/triad_inspect.py reason --run outputs/triad/bench-001
 ```
 
-The output directory must not already exist when starting perception. The two stages share the same saved evidence. No automatic model switching is implemented yet.
+The output directory must not already exist when starting perception. The two stages share the same saved evidence. The separate commands still require manual switching. The new managed runner automates the handoff and is awaiting runtime verification.
 
 ## Repository structure
 
@@ -199,6 +201,7 @@ KefDomain/
 - [Multi-view spatial inspection](docs/generic-spatial-inspection.md)
 - [First three-component inspection](docs/triad-inspection-baseline.md)
 - [Grounded object editing experiment](docs/grounded-edit-experiment.md)
+- [Managed model handoff](docs/managed-model-handoff.md)
 
 ## Research principles
 
