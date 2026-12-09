@@ -204,8 +204,15 @@ def main():
             reference_review["image_sha256"] != reference_hash
         ):
             raise ValueError("Incomplete reference perception.")
-        ref_evidence = {"caption": caption(reference_review),
-                        "approximate_tree_points": len(reference_review["points"])}
+        width, height = reference_review["resolution"]
+        ref_evidence = {
+            "caption": caption(reference_review),
+            "approximate_tree_points_normalized_xy": [
+                [round(p["x"] / width, 3), round(p["y"] / height, 3)]
+                for p in reference_review["points"][:8]
+            ],
+            "note": "Sparse estimated visible points, not total forest density or 3D locations.",
+        }
         report["reference_observations"] = ref_evidence
         initial = output / "initial"
         initial.mkdir()
