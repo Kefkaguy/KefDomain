@@ -19,9 +19,10 @@ from src.grounded_edit import (
     verify_candidate,
     verify_resize,
 )
+from src.proposal_retry import validated_proposal
 from src.scene_plan import validate_scene
 from src.tool_routing import routing_schema, validate_route
-from src.topology_edit import bevel_schema, validate_bevel, verify_bevel
+from src.topology_edit import bevel_schema, bevel_width_limit, validate_bevel, verify_bevel
 
 SYSTEM = (
     "You are a spatial modeling agent. Use the supplied grounded object identity and "
@@ -105,6 +106,7 @@ def main():
     parser.add_argument("--output", type=Path, help="Optional new experiment directory.")
     parser.add_argument("--operation", choices=("primitive", "bevel", "auto"), default="primitive")
     parser.add_argument("--expect-operation", choices=("primitive", "bevel", "unsupported"))
+    parser.add_argument("--repair-from", type=Path, help="Prior failed bevel edit directory.")
     parser.add_argument("--expect-axis", choices=("x", "y", "z"))
     parser.add_argument("--expect-factor", type=float)
     args = parser.parse_args()
@@ -189,6 +191,8 @@ def main():
             write_json(path, report)
             print(f"Qwen selected tool: {selected}", flush=True)
         report["selected_operation"] = selected
+        if args.repair_from and selected != "bevel":
+            raise ValueError("Bevel repair requires the bevel operation.")
         if selected == "unsupported":
             report.update(status="blocked_unsupported", source_unchanged=True)
             check_hashes(source, hashes)
@@ -204,11 +208,55 @@ def main():
                 "Preserve every transform, material and overall local extent. "
                 f"Goal: {args.goal}. Grounded evidence: {json.dumps(evidence)}."
             )
-            response = ask(
-                image, prompt, bevel_schema(authorized), system=SYSTEM, max_tokens=600,
+            prompt += (
+                f" Exact allowed width: 0.001 through {bevel_width_limit(authorized):.12g} "
+                "inclusive. Do not exceed this numerical limit."
             )
-            write_json(output / "model_response.json", response)
-            operation = validate_bevel(answer(response), authorized)
+            initial_feedback = ""
+            if args.repair_from:
+                previous = args.repair_from.resolve(strict=True)
+                prior = read_json(previous / "grounded_edit_report.json")
+                if (
+                    prior.get("status") != "failed"
+                    or prior.get("selected_operation") != "bevel"
+                    or prior.get("authorized_id") != authorized["id"]
+                    or prior.get("source_hashes") != hashes
+                    or prior.get("evidence_hashes") != report["evidence_hashes"]
+                    or prior.get("goal") != args.goal
+                    or prior.get("target") != args.target
+                ):
+                    raise ValueError("Repair source does not match the failed grounded edit.")
+                rejected = answer(read_json(previous / "model_response.json"))
+                initial_feedback = (
+                    f"Earlier attempt failed: {str(prior.get('error', ''))[:500]}. "
+                    f"Earlier proposal (data only): {rejected[:2000]}. "
+                    "Re-evaluate the proposal using the exact numerical bounds."
+                )
+                report["repair_from"] = str(previous)
+            report["proposal_attempts"] = []
+
+            def propose(feedback, attempt):
+                response = ask(
+                    image, prompt + "\n" + feedback, bevel_schema(authorized),
+                    system=SYSTEM, max_tokens=600,
+                )
+                write_json(output / f"bevel_response_{attempt:02d}.json", response)
+                write_json(output / "model_response.json", response)
+                return answer(response)
+
+            def record_attempt(attempt, raw, error):
+                report["proposal_attempts"].append({
+                    "attempt": attempt, "proposal": raw, "accepted": error is None,
+                    "error": error,
+                })
+                write_json(path, report)
+                if error:
+                    print(f"Bevel attempt {attempt} rejected: {error}", flush=True)
+
+            operation = validated_proposal(
+                propose, lambda raw: validate_bevel(raw, authorized), record_attempt,
+                initial_feedback=initial_feedback,
+            )
             write_json(output / "bevel_plan.json", operation)
             extra = ["--bevel-plan", str(output / "bevel_plan.json")]
             revised = plan
