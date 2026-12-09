@@ -160,17 +160,39 @@ def catalog():
             for key, value in OPERATIONS.items()}
 
 
+def parameter_hint(schema):
+    """Compact, schema-derived parameter constraints for reasoning prompts."""
+    kind = schema["type"]
+    if "enum" in schema:
+        return "|".join(schema["enum"])
+    if kind in ("integer", "number"):
+        return f"{kind}[{schema['minimum']},{schema['maximum']}]"
+    if kind == "array":
+        return (f"array[{schema['minItems']}..{schema['maxItems']}]"
+                f"<{parameter_hint(schema['items'])}>")
+    if kind == "string":
+        return f"string[{schema.get('minLength', 0)}..{schema.get('maxLength', 600)}]"
+    return kind
+
+
 def prompt_catalog():
-    return "\n".join(
-        f"{key}({', '.join(value.parameters['properties'])}): {value.description}. "
-        f"Required: {', '.join(value.parameters['required'])}. Space: {value.space}."
-        for key, value in OPERATIONS.items()
-    ) + (
-        "\nKinds: box/sphere/icosphere/cylinder/cone/plane; deform modes: "
-        "directional/normal/noise/smooth/taper/twist/bend. bounds=[[min xyz],[max xyz]]. "
+    rows = []
+    for key, value in OPERATIONS.items():
+        required = value.parameters["required"]
+        fields = ", ".join(
+            f"{name}{'' if name in required else '?'}:{parameter_hint(schema)}"
+            for name, schema in value.parameters["properties"].items()
+        )
+        rows.append(f"{key}({fields}): {value.description}. Space: {value.space}.")
+    return ("Required parameters have no '?'; omit optional '?' parameters unless needed. "
+            "Never guess a parameter range.\n" + "\n".join(rows) + (
+        "\ncreate.segments controls sphere/cylinder/cone resolution (integer 8..64, default 16); "
+        "omit segments for box, plane and icosphere; icosphere uses fixed subdivisions=2. "
+        "deform noise is seeded wave displacement along direction (default +Z), not radial noise. "
+        "Use normal mode for normal displacement. bounds=[[min xyz],[max xyz]]. "
         "Optimization metrics include triangles, aspect, irregularity, reference_pixels, "
         "displacement, edge_strain, center_distance, extent_ratio, and bounds_clearance."
-    )
+    ))
 
 
 def validate(value, schema, path="$", *, depth=0):
@@ -184,7 +206,10 @@ def validate(value, schema, path="$", *, depth=0):
     if kind in ("integer", "number") and not (
         schema["minimum"] <= value <= schema["maximum"] and math.isfinite(value)
     ):
-        raise ValueError(f"{path}: outside allowed numeric range")
+        raise ValueError(
+            f"{path}: outside allowed numeric range [{schema['minimum']}, {schema['maximum']}] "
+            f"(got {value!r})"
+        )
     if kind == "string":
         if "enum" in schema and value not in schema["enum"]:
             raise ValueError(f"{path}: expected one of {schema['enum']}")

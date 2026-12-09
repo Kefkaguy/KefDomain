@@ -4,7 +4,7 @@ import pytest
 
 from src.proposal_retry import validated_proposal
 from src.spatial_constraints_host import score
-from src.spatial_registry import catalog, decision
+from src.spatial_registry import catalog, decision, prompt_catalog
 
 
 def decision_text(op="create", **params):
@@ -56,3 +56,33 @@ def test_bounds_objective_has_target_and_weight():
     candidate = {"scene": {"objects": rows}}
     obj = {"metric": "bounds_clearance", "weight": 2, "target": 1.5, "objects": ["a", "b"]}
     assert score(candidate, [obj], None) == pytest.approx(1.0)
+
+
+def test_prompt_catalog_exposes_actual_ranges_and_primitive_behavior():
+    prompt = prompt_catalog()
+    assert "segments?:integer[8,64]" in prompt
+    assert "segments?:integer[1,4]" in prompt
+    assert "cuts?:integer[1,3]" in prompt
+    assert "omit segments for box, plane and icosphere" in prompt
+    assert "fixed subdivisions=2" in prompt
+    assert "directional|normal|noise|smooth|taper|twist|bend" in prompt
+    assert "not radial noise" in prompt
+
+
+def test_invalid_segments_retry_exposes_allowed_range():
+    invalid = decision_text(id="Generated", kind="icosphere", segments=3)
+    corrected = decision_text(id="Generated", kind="icosphere")
+    prompts = []
+    recorded = []
+
+    def model(feedback, attempt):
+        prompts.append(feedback)
+        return invalid if attempt == 1 else corrected
+
+    result = validated_proposal(model, lambda data: decision(data, 2),
+                                lambda *row: recorded.append(row))
+    assert "operations[0].segments" in prompts[1]
+    assert "[8, 64]" in prompts[1]
+    assert "(got 3)" in prompts[1]
+    assert result["operations"][0]["params"] == {"id": "Generated", "kind": "icosphere"}
+    assert len(recorded) == 2
