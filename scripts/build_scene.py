@@ -37,25 +37,27 @@ def create_mesh(spec):
     return obj
 
 
-def configure_mesh(obj, spec):
+def configure_mesh(obj, spec, previous=None):
     # Normalize the actual local vertex bounds to the requested full dimensions.
     # This avoids relying on nominal primitive radii or rotated world AABBs.
-    for axis, size in enumerate(spec["dimensions"]):
-        low = min(v.co[axis] for v in obj.data.vertices)
-        high = max(v.co[axis] for v in obj.data.vertices)
-        for vertex in obj.data.vertices:
-            vertex.co[axis] = (vertex.co[axis] - (low + high) / 2) * size / (high - low)
-    obj.data.update()
+    if previous is None or spec["dimensions"] != previous["dimensions"]:
+        for axis, size in enumerate(spec["dimensions"]):
+            low = min(v.co[axis] for v in obj.data.vertices)
+            high = max(v.co[axis] for v in obj.data.vertices)
+            for vertex in obj.data.vertices:
+                vertex.co[axis] = (vertex.co[axis] - (low + high) / 2) * size / (high - low)
+        obj.data.update()
     obj.location = spec["location"]
     obj.rotation_euler = [math.radians(v) for v in spec["rotation_deg"]]
-    obj.data.materials.clear()
-    mat = bpy.data.materials.new(spec["id"] + "_material")
-    mat.diffuse_color = (*spec["color"], 1.0)
-    mat.use_nodes = True
-    shader = mat.node_tree.nodes["Principled BSDF"]
-    shader.inputs["Base Color"].default_value = mat.diffuse_color
-    shader.inputs["Roughness"].default_value = 0.7
-    obj.data.materials.append(mat)
+    if previous is None or spec["color"] != previous["color"]:
+        obj.data.materials.clear()
+        mat = bpy.data.materials.new(spec["id"] + "_material")
+        mat.diffuse_color = (*spec["color"], 1.0)
+        mat.use_nodes = True
+        shader = mat.node_tree.nodes["Principled BSDF"]
+        shader.inputs["Base Color"].default_value = mat.diffuse_color
+        shader.inputs["Roughness"].default_value = 0.7
+        obj.data.materials.append(mat)
 
 
 def inspect(obj, spec):
@@ -80,6 +82,9 @@ def inspect(obj, spec):
         "local_dimensions": local, "world_aabb_min": lower, "world_aabb_max": upper,
         "world_matrix": [list(row) for row in obj.matrix_world],
         "triangles": len(obj.data.loop_triangles), "issues": issues,
+        "vertices": len(obj.data.vertices), "faces": len(obj.data.polygons),
+        "mesh_fingerprint": mesh_fingerprint(obj),
+        "connectivity_fingerprint": connectivity_fingerprint(obj),
     }
 
 
@@ -108,6 +113,10 @@ def edit_existing(source, plan):
             raise ValueError(f"Source rotation mismatch for {name}.")
         if any(abs(v - 1) > 1e-5 for v in obj.scale):
             raise ValueError(f"Source scale mismatch for {name}.")
+    before = {
+        name: {"mesh": mesh_fingerprint(obj), "connectivity": connectivity_fingerprint(obj)}
+        for name, obj in existing.items()
+    }
     target = {o["id"]: o for o in plan["objects"]}
     for name in list(existing):
         if name not in target or prior[name]["primitive"] != target[name]["primitive"]:
@@ -122,9 +131,39 @@ def edit_existing(source, plan):
         if obj is None:
             obj = create_mesh(spec)
         elif spec != prior[name]:
-            configure_mesh(obj, spec)
+            configure_mesh(obj, spec, previous=prior[name])
         objects.append(obj)
-    return objects
+    bpy.context.view_layer.update()
+    preserved, same_connectivity = [], []
+    for obj, spec in zip(objects, plan["objects"], strict=True):
+        name = spec["id"]
+        if name not in prior or prior[name]["primitive"] != spec["primitive"]:
+            continue
+        if connectivity_fingerprint(obj) != before[name]["connectivity"]:
+            raise ValueError(f"Attribute edit unexpectedly changed connectivity: {name}")
+        same_connectivity.append(name)
+        if spec == prior[name]:
+            if mesh_fingerprint(obj) != before[name]["mesh"]:
+                raise ValueError(f"Protected mesh changed: {name}")
+            preserved.append(name)
+    transition = {
+        "parent_scene": str(source),
+        "parent_report_sha256": hashlib.sha256((source / "report.json").read_bytes()).hexdigest(),
+        "parent_blend_sha256": hashlib.sha256((source / "scene.blend").read_bytes()).hexdigest(),
+        "unchanged_mesh_ids": preserved,
+        "attribute_edit_connectivity_preserved_ids": same_connectivity,
+        "before_mesh_fingerprints": {name: value["mesh"] for name, value in before.items()},
+    }
+    return objects, transition
+
+
+def connectivity_fingerprint(obj):
+    data = {
+        "vertex_count": len(obj.data.vertices),
+        "edges": [list(e.vertices) for e in obj.data.edges],
+        "faces": [list(p.vertices) for p in obj.data.polygons],
+    }
+    return hashlib.sha256(json.dumps(data, separators=(",", ":")).encode()).hexdigest()
 
 
 def mesh_fingerprint(obj):
@@ -260,8 +299,9 @@ def main():
             raise ValueError("Bevel must preserve the original primitive specification.")
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=False)
+    transition = None
     if args.source_dir:
-        objects = edit_existing(args.source_dir.resolve(strict=True), plan)
+        objects, transition = edit_existing(args.source_dir.resolve(strict=True), plan)
     else:
         bpy.ops.wm.read_factory_settings(use_empty=True)
         objects = [create_mesh(spec) for spec in plan["objects"]]
@@ -272,9 +312,15 @@ def main():
             objects, plan, args.bevel_plan.read_text(encoding="utf-8"),
         )
         topology = {"topology_operation": operation, "topology_verification": verification}
+        # The attribute phase preserved every mesh; the subsequent topology phase
+        # deliberately changes the authorized target.
+        changed = operation["object_id"]
+        for field in ("unchanged_mesh_ids", "attribute_edit_connectivity_preserved_ids"):
+            transition[field] = [name for name in transition[field] if name != changed]
     records = [inspect(obj, spec) for obj, spec in zip(objects, plan["objects"], strict=True)]
     report = {
         **topology,
+        "transition": transition,
         "schema_version": 1, "source": "blender_measured_geometry",
         "passed": all(not item["issues"] for item in records),
         "completed": False, "objects": records, "object_count": len(records),
