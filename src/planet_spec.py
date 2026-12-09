@@ -10,6 +10,7 @@ ART_CHOICES = {
     "tree_style": ("classic", "varied"),
     "palette": ("green", "autumn"),
     "lighting": ("soft", "cinematic"),
+    "terrain_style": ("rolling", "alpine"),
 }
 
 
@@ -25,6 +26,7 @@ class PlanetSpec:
     tree_style: str = "classic"
     palette: str = "green"
     lighting: str = "soft"
+    terrain_style: str = "rolling"
 
     def __post_init__(self):
         for key, choices in ART_CHOICES.items():
@@ -53,6 +55,12 @@ def terrain_radius(direction, spec):
         + 0.30 * math.sin(7 * z + 2 * x + phase)
         + 0.15 * math.cos(11 * y - 3 * z)
     )
+    if spec.terrain_style == "alpine":
+        # A bounded ridge field with sharper peaks and broader lowlands.
+        ridge = 1 - abs(math.sin(3.5 * x + 2.0 * y - z + phase))
+        envelope = (1 + math.sin(2.5 * z - 2.0 * x + phase)) / 2
+        peaks = ridge**3 * envelope
+        field = 0.30 * field + 0.70 * (2 * peaks - 1)
     return spec.radius * (1 + spec.relief * field)
 
 
