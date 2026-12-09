@@ -28,7 +28,7 @@ def apply_scene_edit(source, raw):
         raise ValueError("Unexpected edit fields.")
     changes, removals = value["upsert"], value["remove"]
     if not isinstance(changes, list) or not isinstance(removals, list):
-        raise ValueError("Expected upsert and remove lists.")
+        raise TypeError("Expected upsert and remove lists.")
     if len(changes) > MAX_OBJECTS or len(removals) > MAX_OBJECTS:
         raise ValueError("Too many edits.")
     reason = value["reason"]
