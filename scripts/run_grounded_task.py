@@ -94,10 +94,16 @@ def main():
         if perception["status"] != "ready_for_reasoning":
             raise RuntimeError("Perception did not reach the expected handoff state.")
         report["grounding_summary"] = perception["grounding_summary"]
-        if not perception["grounding_summary"]["grounded_points"]:
+        grounding = read_json(triad / "grounded_review.json")
+        tasks = grounding["tasks"]
+        if len(tasks) != 1 or tasks[0]["target"] != args.target:
+            raise ValueError("Unexpected perception targets.")
+        ids = {p.get("object_id") for p in tasks[0]["points"]}
+        if len(ids) != 1 or None in ids:
             report["status"] = "blocked_unresolved"
             write_json(path, report)
-            print("No grounded target. Edit blocked before starting Qwen.", flush=True)
+            print("Unresolved or ambiguous target. Edit blocked before starting Qwen.", flush=True)
+            print(f"Task report: {path}", flush=True)
             return
         report["status"] = "starting_owned_server"
         write_json(path, report)
