@@ -31,16 +31,16 @@ def image_part(path):
     }
 
 
-def ask(image, prompt, schema=None):
+def ask(image, prompt, schema=None, *, system=None, max_tokens=768):
     payload = {
         "messages": [
-            {"role": "system", "content": (
+            {"role": "system", "content": system or (
                 "You are the art director for an editable low-poly forest planet. "
                 "Visual judgments are advisory; Blender owns geometric measurements."
             )},
             {"role": "user", "content": [image_part(image), {"type": "text", "text": prompt}]},
         ],
-        "temperature": 0.25, "max_tokens": 768, "stream": False,
+        "temperature": 0.25, "max_tokens": max_tokens, "stream": False,
         "reasoning_effort": "none",
     }
     if schema is not None:
