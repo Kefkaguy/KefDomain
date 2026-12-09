@@ -1,0 +1,5 @@
+# Molmo3 BF16 smoke test
+
+Install into the existing uv virtual environment: `uv pip install "transformers==5.5.3" accelerate` and verify with `uv pip check`. Use the official model repository at https://huggingface.co/allenai/Molmo3-4B. Review its custom Python files before enabling remote code execution; use a reviewed immutable commit SHA with `--revision`. The script resolves the revision and prints it. No video dependencies required for this image-only test.
+
+Run `python scripts/molmo_smoke.py --revision <reviewed-sha> --trust-remote-code` with the project interpreter. The synthetic fixture contains a red square and blue circle. The smoke test checks whether returned pointing coordinates fall within the blue circle; caption quality requires human review. It saves raw outputs, latency and PyTorch allocator peak memory in outputs/molmo_smoke/report.json. This is not an accuracy benchmark; allocator memory excludes non-PyTorch usage. Run offline after caching when measuring load latency separately. BF16 model fit and Windows compatibility remain unverified.

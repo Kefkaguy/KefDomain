@@ -38,7 +38,7 @@ def main() -> int:
         else:
             report["bf16_matmul_pass"] = False
         report["passed"] = report["fp32_matmul_pass"] and report["bf16_matmul_pass"]
-    except Exception as exc:
+    except (RuntimeError, ValueError, OSError) as exc:
         report["error"] = str(exc)
         report["passed"] = False
     print(json.dumps(report, indent=2))
