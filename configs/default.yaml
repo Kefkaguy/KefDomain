@@ -1,0 +1,11 @@
+spatial:
+  model: allenai/Molmo3-4B
+  device: cuda
+  precision: bfloat16
+  quantization: null
+agent:
+  max_iterations: 5
+  checkpoint_enabled: true
+blender:
+  executable: null
+  output_directory: outputs/

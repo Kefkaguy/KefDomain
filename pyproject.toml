@@ -1,0 +1,16 @@
+[project]
+name = "kefdomain"
+version = "0.0.1"
+description = "Experimental spatial intelligence framework"
+requires-python = ">=3.11,<3.12"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "ruff>=0.9,<1"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
