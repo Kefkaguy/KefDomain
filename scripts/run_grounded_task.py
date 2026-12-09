@@ -50,7 +50,8 @@ def main():
     parser.add_argument("--server-exe", default="llama-server")
     parser.add_argument("--server-model", required=True, help="Existing llama.cpp -hf model spec.")
     parser.add_argument("--trust-remote-code", action="store_true")
-    parser.add_argument("--operation", choices=("primitive", "bevel"), default="primitive")
+    parser.add_argument("--operation", choices=("primitive", "bevel", "auto"), default="primitive")
+    parser.add_argument("--expect-operation", choices=("primitive", "bevel", "unsupported"))
     parser.add_argument("--expect-axis", choices=("x", "y", "z"))
     parser.add_argument("--expect-factor", type=float)
     args = parser.parse_args()
@@ -62,6 +63,8 @@ def main():
         parser.error("Invalid target or goal length.")
     if args.operation == "bevel" and args.expect_axis is not None:
         parser.error("Resize expectations cannot be combined with bevel.")
+    if args.expect_operation is not None and args.operation != "auto":
+        parser.error("Operation expectation is only for automatic tool selection.")
     exe = shutil.which(args.server_exe)
     if exe is None:
         parser.error("llama-server not found; provide --server-exe.")
@@ -132,6 +135,8 @@ def main():
                 if args.expect_axis is not None:
                     extra = ["--expect-axis", args.expect_axis,
                              "--expect-factor", str(args.expect_factor)]
+                if args.expect_operation is not None:
+                    extra.extend(["--expect-operation", args.expect_operation])
                 stage(
                     "editing", "edit_grounded_scene.py",
                     ["--run", str(triad), "--blender", str(blender),
@@ -140,13 +145,19 @@ def main():
                     output, report, timeout=1500,
                 )
                 result = read_json(edit / "grounded_edit_report.json")
-                if result["status"] != "completed":
+                report["selected_operation"] = result.get("selected_operation")
+                if "tool_route" in result:
+                    report["tool_route"] = result["tool_route"]
+                if result["status"] == "blocked_unsupported":
+                    report.update(status="blocked_unsupported", source_unchanged=True)
+                elif result["status"] == "completed":
+                    report.update(
+                        status="completed", verification=result["verification"],
+                        candidate=result["candidate"], candidate_view=result["candidate_view"],
+                        source_unchanged=result["source_unchanged"],
+                    )
+                else:
                     raise RuntimeError("Grounded edit did not complete.")
-                report.update(
-                    status="completed", verification=result["verification"],
-                    candidate=result["candidate"], candidate_view=result["candidate_view"],
-                    source_unchanged=result["source_unchanged"],
-                )
         report["owned_server_stopped"] = True
     except BaseException as exc:
         report.update(status="failed", error=str(exc))
