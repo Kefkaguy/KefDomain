@@ -4,7 +4,7 @@
 
 KefDomain investigates whether a reasoning model, specialized visual perception, and a deterministic 3D engine can cooperate to construct editable scenes, inspect their geometry, and correct their own mistakes. The long-term objective is a general-purpose, model-independent spatial agent, rather than a collection of asset-specific generators.
 
-**Status:** Research prototype / pre-alpha. The Qwen–Blender modeling loop is working locally. A staged Molmo → Blender → Qwen inspection has now completed end to end, with two of three targets grounded and the third explicitly unresolved. The first perception-grounded object resize, unresolved-target rejection, automatically managed single-command model handoff, and grounded mesh bevel also passed.
+**Status:** Research prototype / pre-alpha (v0.0.1; v0.1 not released). **Current priority: complete the original reference-driven forest-planet workflow.** See the [master-plan roadmap](docs/master-plan-roadmap.md) for scope and release gates. The Qwen–Blender modeling loop is working locally. A staged Molmo → Blender → Qwen inspection has now completed end to end, with two of three targets grounded and the third explicitly unresolved. The first perception-grounded object resize, unresolved-target rejection, automatically managed single-command model handoff, and grounded mesh bevel also passed.
 
 ## Architecture
 
@@ -59,7 +59,7 @@ Blender is authoritative for geometry it can measure. AI-generated captions, poi
 | Sequential revision integrity | Verified on crate fixture | Body bevel preserves previously beveled lid at 188 triangles and all nine protected fingerprints |
 | Multi-step color task planning | Implemented, runtime test pending | One goal decomposed into up to three grounded color edits with end-to-end geometry lock |
 | Unified tool agent | Pending | General-purpose dynamic tool selection and iterative re-perception |
-| Reference-driven reconstruction | Pending | No external-image reconstruction demonstrated |
+| Reference-driven planet workflow | Implemented, runtime test pending | Reference Molmo observations, Qwen initial plan, Blender generation, grounded render feedback, up to five counterbalanced corrections |
 | General topology editing and scientific benchmarking | Pending | Current generic engine is primitive-based |
 
 ### Experimental results
@@ -85,7 +85,7 @@ These are individual local experiments, not population-level benchmarks.
 | Crate preparation | Ten primitives, 217.609 s recorded stages; recognizable asset, basic aesthetics |
 | Crate bevel recovery | First retry accepted; 0.139 width, three segments; nine protected meshes unchanged; 84.199 s recorded stages |
 | Sequential crate body bevel | 0.08 width, 3 segments; 12 → 188 body triangles; lid retains 188 triangles; all nine protected meshes unchanged; 140.219 s recorded stages |
-| Latest reported unit-test run | 138/138 passed in 0.56 s; two Ruff diagnostics subsequently fixed; new workflow tests pending |
+| Latest reported unit-test run | 142/142 passed in 0.58 s; one Ruff import-order diagnostic fixed; new reference tests and lint verification pending |
 
 A key research finding is that successful execution does not imply successful reasoning. The model initially misread the bench's orientation from a rear-facing render. Supplying multiple calibrated views and measured object axes corrected the error on that example. Likewise, neutral comparison contradicted earlier artistic selections. These findings motivate independent verification rather than reliance on model self-assessment.
 
@@ -102,19 +102,26 @@ A key research finding is that successful execution does not imply successful re
 
 Full collision detection, structural stability, general manifold/topology validation, semantic correctness and external reference fidelity are **not** established by these checks. A raycast hit establishes geometry at a selected pixel, not that the model selected the correct semantic object.
 
-## Remaining roadmap
+## Remaining roadmap — original master plan
 
-| Phase | Deliverables |
+The project remains Python-first, Blender-first, model-independent and evidence-driven. Bench and crate experiments advanced some v0.2+ capabilities early. They are not substitutes for the initial planet release, and further generic modeling expansion is deferred until the v0.1 gate.
+
+| Original phase / release | Status and next deliverable |
 | --- | --- |
-| 1. Integrated perception | Initial triad complete; improve missed-target recovery, add multi-view localization and independent semantic checks |
-| 2. Unified orchestration | Automatically manage model lifecycles and GPU memory, expose reusable inspect/render/ground/edit tools, maintain traceable scene state, and support bounded recovery and retries |
-| 3. General modeling | Add validated bevel, extrusion, subdivision, booleans, topology operations, object relationships, transforms and collision checks; consider Blender MCP as an optional backend |
-| 4. Reference-image workflow | Accept external reference images, localize features with Molmo, infer a scene plan with Qwen, build editable geometry, and compare calibrated renders to references |
-| 5. Autonomous correction | Combine grounded perception with general-purpose edits, deterministic checks, multi-view review, conservative candidate selection and rollback |
-| 6. Scientific evaluation | Establish fixed datasets, independent ground truth, repeated trials, latency/VRAM tracking, baselines and ablation studies; evaluate fidelity, geometric validity, task completion and failure modes |
-| 7. Usability and distribution | Consolidate CLI/tool interface, dependency locking, documentation, portable setup, licensing and release criteria |
+| Phase 0 / v0.0.1 — feasibility | Most baseline checks verified; 4-bit/8 GB, provider configuration, exact model hashes and Blender MCP not yet verified |
+| Phase 1 — mathematics | Terrain and scatter operational; oceans, coastline-aware scatter, collision/contact, degenerate geometry/material checks and planet export/reimport remain |
+| Phase 2 / v0.1 — autonomous multi-model agent | **Current gate:** execute the reference-driven planet workflow; then close geometry and reproducibility gaps and run the five-scene pilot |
+| Phase 3 / v0.2 — spatial verification and memory | Multi-view grounding, bounded editing and persistent mesh revisions demonstrated on fixtures; reference-aware correction quality still unverified |
+| v0.3 — research infrastructure | Independent ground truth, reproducible datasets/configurations, metrics and failure accounting |
+| v0.4 — controlled benchmark | Five configurations, start with 25 pilot runs; scale to 450 only if justified; paired statistical comparisons and negative results |
+| v0.5 — hardware optimization | Measure latency, peak RAM/VRAM, cost and lower-memory inference quality before optimizing |
+| v1.0 — public Blender product | Stable CLI and product interface, installability, security review, dependency locking and license |
+| v1.5 — general modeling | Advanced topology, UVs, materials, constraints, broader asset classes |
+| v2.0 — spatial SDK | Stable provider, spatial and application interfaces |
+| v3.0 — multi-application | Independently validated game-engine/CAD and other integrations |
+| Research branch | Native neural spatial adapters after external integration is evaluated |
 
-The forest planet and bench are experimental fixtures, not the final product. The grounded single-object edit gate has passed. The [managed model handoff](docs/managed-model-handoff.md) has also passed on one fixture. The [grounded bevel experiment](docs/grounded-topology-experiment.md) also passed. The [automatic tool routing experiment on a new asset](docs/automatic-tool-routing.md) selected the correct bevel; a boundary rejection required resumed correction. Sequential revision integrity passed on the crate fixture. The next gate is the [bounded multi-step color workflow](docs/sequential-color-workflow.md): decompose a single design goal, apply grounded edits to sequential candidates and verify unchanged geometry. Later controlled comparisons must establish whether the perception model improves results.
+See the detailed [master-plan alignment and acceptance gates](docs/master-plan-roadmap.md). The multi-step color workflow is retained as a later experimental path; its integration run is not required to finish v0.1.
 
 ### Research hypothesis
 
@@ -155,6 +162,20 @@ $blender = "C:\Program Files\Blender Foundation\Blender 4.5\blender.exe"
 ```powershell
 & $blender --background --factory-startup --python-exit-code 1 --python scripts/generate_forest_planet.py
 ```
+
+**Reference-driven forest planet (current integration test):**
+
+Stop any existing llama-server. Use a local PNG/JPEG you have permission to use showing a low-poly forest planet, initially without required oceans or complex buildings. The first runner supports the current terrain/tree/style presets and accepts up to five refinement attempts.
+
+```powershell
+$env:HF_HOME = "$HOME\AIModels\huggingface"
+$env:LLAMA_CACHE = "$HOME\AIModels\llama"
+$llama = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\ggml.llamacpp_Microsoft.Winget.Source_8wekyb3d8bbwe\llama-server.exe"
+$reference = Read-Host "Full path to reference image"
+.\.venv\Scripts\python.exe scripts/run_reference_planet.py --reference "$reference" --goal "Recreate the visible low-poly forest planet as editable geometry. Match visible forest density, terrain, silhouette and palette." --output outputs/reference_planets/pilot-001 --blender "$blender" --server-exe "$llama" --server-model "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M" --iterations 2 --triangle-budget 15000 --trust-remote-code
+```
+
+This new integration path is not yet runtime-verified. It saves the normalized reference, raw observations, initial scene, candidate scenes, comparison responses and selected scene path in reference_workflow_report.json. It does not prove reference fidelity or collision clearance. Retaining the initial scene is permitted when both-order review does not favor a candidate. An existing generator render is only a smoke-test reference, not independent benchmark evidence.
 
 **Create a generic scene (local reasoning server required):**
 
@@ -216,6 +237,8 @@ KefDomain/
 - [Managed model handoff](docs/managed-model-handoff.md)
 - [Grounded topology experiment and managed run results](docs/grounded-topology-experiment.md)
 - [Verified bevel and automatic tool routing](docs/automatic-tool-routing.md)
+- [Sequential revision and color workflow](docs/sequential-color-workflow.md)
+- [Master-plan roadmap and release gates](docs/master-plan-roadmap.md)
 
 ## Research principles
 
