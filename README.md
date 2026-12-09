@@ -50,6 +50,7 @@ Blender is authoritative for geometry it can measure. AI-generated captions, poi
 | Saved-scene editing | Verified | Existing bench objects resized and repositioned; source artifacts preserved |
 | Multi-view spatial inspection | Verified | Qwen correctly identified seating-facing view and backrest tilt from measured axes |
 | Three-component inspection | Verified on one fixture | Two correct target IDs, one unresolved target, source preserved |
+| Grounded single-object editing | Implemented, runtime test pending | Target-specific authorization, Qwen edit, Blender measurements and protected-object checks |
 | Automatic model switching and unified tool agent | Pending | Current triad requires a manual model-server handoff |
 | Reference-driven reconstruction | Pending | No external-image reconstruction demonstrated |
 | General topology editing and scientific benchmarking | Pending | Current generic engine is primitive-based |
@@ -99,7 +100,7 @@ Full collision detection, structural stability, general manifold/topology valida
 | 6. Scientific evaluation | Establish fixed datasets, independent ground truth, repeated trials, latency/VRAM tracking, baselines and ablation studies; evaluate fidelity, geometric validity, task completion and failure modes |
 | 7. Usability and distribution | Consolidate CLI/tool interface, dependency locking, documentation, portable setup, licensing and release criteria |
 
-The forest planet and bench are experimental fixtures, not the final product. The next immediate gate is a grounded edit loop that uses Molmo/Blender evidence to constrain Qwen's object-level operations. Later controlled comparisons must establish whether the perception model improves results.
+The forest planet and bench are experimental fixtures, not the final product. The next immediate gate is runtime verification of the implemented [grounded single-object editor](docs/grounded-edit-experiment.md), which uses Molmo/Blender evidence to constrain Qwen's object-level operations. Later controlled comparisons must establish whether the perception model improves results.
 
 ### Research hypothesis
 
@@ -197,6 +198,7 @@ KefDomain/
 - [Saved-scene editing](docs/generic-edit-baseline.md)
 - [Multi-view spatial inspection](docs/generic-spatial-inspection.md)
 - [First three-component inspection](docs/triad-inspection-baseline.md)
+- [Grounded object editing experiment](docs/grounded-edit-experiment.md)
 
 ## Research principles
 
