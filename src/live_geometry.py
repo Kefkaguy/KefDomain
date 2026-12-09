@@ -9,7 +9,7 @@ MEASURE_CODE = '''
 import bpy, json, math
 from mathutils import Vector
 bpy.context.view_layer.update()
-objects = sorted(bpy.context.scene.objects, key=lambda o: o.name)
+objects = list(bpy.context.scene.objects)
 if len(objects) > 500:
     raise ValueError("Inspection object limit exceeded")
 rows = []
@@ -166,6 +166,8 @@ async def measure(session, tools, goal):
     data = json.loads(text.split("KEFDOMAIN_MEASURE=", 1)[1].splitlines()[0])
     if data["mesh_objects"] != len(data["meshes"]):
         raise ValueError("Incomplete mesh measurement.")
+    # Deterministic ordering is a host responsibility, outside MCP safe mode.
+    data["meshes"].sort(key=lambda mesh: mesh["name"])
     hashes = {mesh["name"]: hashlib.sha256() for mesh in data["meshes"]}
     for mesh in data["meshes"]:
         digest_records(hashes[mesh["name"]], "matrix_world", mesh["matrix_world"])
