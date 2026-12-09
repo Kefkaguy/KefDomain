@@ -4,7 +4,7 @@
 
 KefDomain investigates whether a reasoning model, specialized visual perception, and a deterministic 3D engine can cooperate to construct editable scenes, inspect their geometry, and correct their own mistakes. The long-term objective is a general-purpose, model-independent spatial agent, rather than a collection of asset-specific generators.
 
-**Status:** Research prototype / pre-alpha (v0.0.1; v0.1 not released). **Current priority: complete the original reference-driven forest-planet workflow.** See the [master-plan roadmap](docs/master-plan-roadmap.md) for scope and release gates. The Qwen–Blender modeling loop is working locally. A staged Molmo → Blender → Qwen inspection has now completed end to end, with two of three targets grounded and the third explicitly unresolved. The first perception-grounded object resize, unresolved-target rejection, automatically managed single-command model handoff, and grounded mesh bevel also passed.
+**Status:** Research prototype / pre-alpha (v0.0.1; v0.1 not released). **Current priority: complete the originally planned Blender MCP integration and reference-driven autonomous modeling loop.** See the [master-plan roadmap](docs/master-plan-roadmap.md) for scope and release gates. The Qwen–Blender modeling loop is working locally. A staged Molmo → Blender → Qwen inspection has now completed end to end, with two of three targets grounded and the third explicitly unresolved. The first perception-grounded object resize, unresolved-target rejection, automatically managed single-command model handoff, and grounded mesh bevel also passed.
 
 ## Architecture
 
@@ -13,7 +13,10 @@ flowchart TD
     U[User goal or reference image] --> K[KefDomain orchestration and scene memory]
     K --> Q[Qwen: visual reasoning and planning]
     Q --> V[Validate structured scene plan or edit]
-    V --> B[Blender: geometry, rendering and export]
+    V --> T[Blender MCP: live modeling and inspection]
+    T --> B[Blender: geometry, rendering and export]
+    V --> D[Optional deterministic geometry tools]
+    D --> B
     B --> R[Rendered views and measured geometry]
     R --> Q
     R --> M[Molmo 3: image-space localization]
@@ -31,7 +34,29 @@ The diagram shows the intended combined architecture. The Qwen–Blender modelin
 | Blender 4.5 LTS | Execute geometry operations, render calibrated views, measure scene geometry, resolve image pixels to mesh intersections, and export editable assets |
 | KefDomain | Validate structured plans, dispatch allowlisted operations, maintain scene IDs and experiment records, and manage candidate revisions |
 
-Blender is authoritative for geometry it can measure. AI-generated captions, point selections, semantic labels and aesthetic judgments remain hypotheses until checked. The current backends use headless Blender Python, **not Blender MCP**.
+Blender is authoritative for geometry it can measure. AI-generated captions, point selections, semantic labels and aesthetic judgments remain hypotheses until checked. Headless Blender remains the verified deterministic backend and research baseline. The new live Blender MCP bridge is implemented and awaits local integration testing; it is the primary route for general autonomous modeling.
+
+## Current development gate: Blender MCP
+
+The original plan requires an AI that operates Blender, not a preset-only asset generator. The preset-based planet experiments remain optional baselines. We now reuse the upstream [MCP for Blender](https://github.com/ahujasid/mcp-for-blender) package (pinned release 2.5.2) instead of manually implementing each asset feature. KefDomain owns the local MCP client, bounded model decisions, validation, resource scheduling and evidence history.
+
+**Setup and first smoke test (Windows):**
+
+```powershell
+uv pip install --python .\.venv\Scripts\python.exe "mcp==1.29.1"
+$uvx = (Get-Command uvx -ErrorAction Stop).Source
+$env:DISABLE_TELEMETRY = "true"
+$env:BLENDER_MCP_SAFE_MODE = "1"
+& $uvx --python 3.11 "mcp-for-blender==2.5.2" install-addon
+```
+
+Enable the addon in Blender, start its loopback server on port 9876, and keep a visible test viewport open.
+
+```powershell
+.\.venv\Scripts\python.exe scripts/blender_mcp_smoke.py --uvx "$uvx" --output outputs/mcp/smoke-001
+```
+
+See [Blender MCP integration and live agent instructions](docs/blender-mcp-integration.md) for the next reference-driven modeling command, safety boundaries and acceptance gates. The new agent uses approval by default; unattended generated code requires external OS isolation. No MCP runtime result has been reported yet. The next work is actual tool execution, Molmo integration, controlled checkpoints and independent geometry checks—not more object-specific generators.
 
 ## What we have accomplished
 
@@ -40,6 +65,8 @@ Blender is authoritative for geometry it can measure. AI-generated captions, poi
 | Local GPU environment | Verified | CUDA FP32 and BF16 smoke tests passed |
 | Molmo inference | Verified | Pinned model loaded locally; pointing and segmentation exercised |
 | Headless Blender | Verified | Mesh creation, rendering, geometric checks and GLB export |
+| Upstream Blender MCP bridge | Implemented, runtime test pending | Real MCP stdio tool discovery, live scene summary and viewport image |
+| Qwen-driven live MCP modeling loop | Implemented, runtime test pending | Runtime-generated Blender Python, bounded steps, visual feedback and approval gate |
 | Procedural forest planet | Verified | Editable multi-view scene with 70 trees and saved spatial memory |
 | Molmo-to-Blender grounding | Verified on a fixture | Five distinct visible trees resolved to actual mesh IDs |
 | Multimodal Qwen planning | Verified | Local model analyzed actual renders and returned validated plans |
@@ -60,7 +87,7 @@ Blender is authoritative for geometry it can measure. AI-generated captions, poi
 | Multi-step color task planning | Implemented, runtime test pending | One goal decomposed into up to three grounded color edits with end-to-end geometry lock |
 | Unified tool agent | Pending | General-purpose dynamic tool selection and iterative re-perception |
 | Reference-driven planet workflow | Integrated run verified; visual fidelity failed | Three valid scenes, 15 grounded tree points, zero of two revisions accepted; initial dry planet retained |
-| Coastal planet geometry | Implemented, runtime test pending | Seeded oceans and raised continents, shared coastline vertices, measured angular coverage, land-only tree anchors |
+| Coastal planet geometry (optional baseline) | Implemented, runtime test pending | Seeded oceans and raised continents, shared coastline vertices, measured angular coverage, land-only tree anchors |
 | General topology editing and scientific benchmarking | Pending | Current generic engine is primitive-based |
 
 ### Experimental results
@@ -110,9 +137,9 @@ The project remains Python-first, Blender-first, model-independent and evidence-
 
 | Original phase / release | Status and next deliverable |
 | --- | --- |
-| Phase 0 / v0.0.1 — feasibility | Most baseline checks verified; 4-bit/8 GB, provider configuration, exact model hashes and Blender MCP not yet verified |
+| Phase 0 / v0.0.1 — feasibility | Most baseline checks verified; 4-bit/8 GB, provider configuration, exact model hashes and Blender MCP not yet verified; MCP integration is the immediate priority |
 | Phase 1 — mathematics | Terrain and scatter operational; oceans and coastline-aware scatter implemented pending runtime verification; collision/contact, degenerate geometry/material checks and planet export/reimport remain |
-| Phase 2 / v0.1 — autonomous multi-model agent | Reference loop executed; visual quality did not meet objective. **Current gate:** validate coastal geometry, then rerun same reference, close remaining geometry and reproducibility gaps and run five-scene pilot |
+| Phase 2 / v0.1 — autonomous multi-model agent | Reference loop executed; visual quality did not meet objective. **Current gate:** verify Blender MCP and Qwen-generated modeling operations, integrate Molmo and generic verification, then rerun the reference and five-scene pilot |
 | Phase 3 / v0.2 — spatial verification and memory | Multi-view grounding, bounded editing and persistent mesh revisions demonstrated on fixtures; reference-aware correction quality still unverified |
 | v0.3 — research infrastructure | Independent ground truth, reproducible datasets/configurations, metrics and failure accounting |
 | v0.4 — controlled benchmark | Five configurations, start with 25 pilot runs; scale to 450 only if justified; paired statistical comparisons and negative results |
