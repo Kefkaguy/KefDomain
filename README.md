@@ -56,7 +56,8 @@ Blender is authoritative for geometry it can measure. AI-generated captions, poi
 | Managed scene preparation | Verified on crate fixture | Ten generated objects; calibrated views and managed shutdown |
 | Automatic tool selection | Verified for one bevel choice | Qwen selected the lid and bevel; parameter validation initially blocked execution |
 | Validation-feedback recovery | Verified on crate fixture | Reused triad; corrected width to 0.139; all nine protected mesh fingerprints unchanged |
-| Sequential revision integrity | Implemented, runtime test pending | Parent artifact hashes, protected mesh fingerprints, connectivity checks and fresh candidate calibration |
+| Sequential revision integrity | Verified on crate fixture | Body bevel preserves previously beveled lid at 188 triangles and all nine protected fingerprints |
+| Multi-step color task planning | Implemented, runtime test pending | One goal decomposed into up to three grounded color edits with end-to-end geometry lock |
 | Unified tool agent | Pending | General-purpose dynamic tool selection and iterative re-perception |
 | Reference-driven reconstruction | Pending | No external-image reconstruction demonstrated |
 | General topology editing and scientific benchmarking | Pending | Current generic engine is primitive-based |
@@ -83,7 +84,8 @@ These are individual local experiments, not population-level benchmarks.
 | Managed grounded bevel | 0.05 width, 3 segments, 98 faces, preserved local extents, 115.498 s recorded stages |
 | Crate preparation | Ten primitives, 217.609 s recorded stages; recognizable asset, basic aesthetics |
 | Crate bevel recovery | First retry accepted; 0.139 width, three segments; nine protected meshes unchanged; 84.199 s recorded stages |
-| Latest reported unit-test run | 85/85 passed in 0.40 s; two Ruff findings subsequently fixed in Git, recheck pending |
+| Sequential crate body bevel | 0.08 width, 3 segments; 12 → 188 body triangles; lid retains 188 triangles; all nine protected meshes unchanged; 140.219 s recorded stages |
+| Latest reported unit-test run | 138/138 passed in 0.56 s; two Ruff diagnostics subsequently fixed; new workflow tests pending |
 
 A key research finding is that successful execution does not imply successful reasoning. The model initially misread the bench's orientation from a rear-facing render. Supplying multiple calibrated views and measured object axes corrected the error on that example. Likewise, neutral comparison contradicted earlier artistic selections. These findings motivate independent verification rather than reliance on model self-assessment.
 
@@ -112,7 +114,7 @@ Full collision detection, structural stability, general manifold/topology valida
 | 6. Scientific evaluation | Establish fixed datasets, independent ground truth, repeated trials, latency/VRAM tracking, baselines and ablation studies; evaluate fidelity, geometric validity, task completion and failure modes |
 | 7. Usability and distribution | Consolidate CLI/tool interface, dependency locking, documentation, portable setup, licensing and release criteria |
 
-The forest planet and bench are experimental fixtures, not the final product. The grounded single-object edit gate has passed. The [managed model handoff](docs/managed-model-handoff.md) has also passed on one fixture. The [grounded bevel experiment](docs/grounded-topology-experiment.md) also passed. The [automatic tool routing experiment on a new asset](docs/automatic-tool-routing.md) selected the correct bevel; a boundary rejection required resumed correction. The next gate is sequential revision integrity: apply a second edit to the saved beveled crate without losing its prior geometry. Later controlled comparisons must establish whether the perception model improves results.
+The forest planet and bench are experimental fixtures, not the final product. The grounded single-object edit gate has passed. The [managed model handoff](docs/managed-model-handoff.md) has also passed on one fixture. The [grounded bevel experiment](docs/grounded-topology-experiment.md) also passed. The [automatic tool routing experiment on a new asset](docs/automatic-tool-routing.md) selected the correct bevel; a boundary rejection required resumed correction. Sequential revision integrity passed on the crate fixture. The next gate is the [bounded multi-step color workflow](docs/sequential-color-workflow.md): decompose a single design goal, apply grounded edits to sequential candidates and verify unchanged geometry. Later controlled comparisons must establish whether the perception model improves results.
 
 ### Research hypothesis
 
