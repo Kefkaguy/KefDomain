@@ -4,7 +4,7 @@
 def verify_transition(before, after, authorized_id, source_hashes):
     transition = after.get("transition")
     if not isinstance(transition, dict):
-        raise ValueError("Missing saved-scene transition record.")
+        raise TypeError("Missing saved-scene transition record.")
     if (
         transition["parent_report_sha256"] != source_hashes["report.json"]
         or transition["parent_blend_sha256"] != source_hashes["scene.blend"]
