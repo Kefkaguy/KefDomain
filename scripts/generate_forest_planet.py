@@ -15,7 +15,7 @@ from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from src.planet_spec import PlanetSpec, scatter_directions, terrain_radius  # noqa: E402
+from src.planet_spec import PlanetSpec, scatter_directions, terrain_radius
 
 
 def material(name, color):
