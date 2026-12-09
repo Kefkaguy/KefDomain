@@ -40,6 +40,7 @@ def test_fixed_blender_scripts_parse():
     ast.parse(GEOMETRY_PAGE_CODE.replace('KEFDOMAIN_REQUESTS', repr('[]'), 1))
     for script in (MEASURE_CODE, GEOMETRY_PAGE_CODE, FRAME_CODE):
         for node in ast.walk(ast.parse(script)):
+            assert not isinstance(node, ast.Lambda)
             if isinstance(node, ast.Import):
                 assert all(alias.name in {'bpy', 'json', 'math'} for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
