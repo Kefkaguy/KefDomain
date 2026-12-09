@@ -17,20 +17,38 @@ REVISION = "652d8f8166420a34bab1cde0a841290eb1c43f4d"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run", type=Path, required=True)
+    source_group = parser.add_mutually_exclusive_group(required=True)
+    source_group.add_argument("--run", type=Path)
+    source_group.add_argument("--reference", type=Path)
+    parser.add_argument("--output", type=Path, help="New observation JSON path for a reference.")
     parser.add_argument("--trust-remote-code", action="store_true")
     args = parser.parse_args()
     if not args.trust_remote_code:
         parser.error("Review pinned model code before enabling remote code.")
-    run = args.run.resolve()
-    baseline = json.loads((run / "report.json").read_text(encoding="utf-8"))
-    if not baseline.get("passed") or not baseline.get("completed"):
-        raise ValueError("A completed, validated generation run is required.")
-    source = run / "hero.png"
+    if args.reference:
+        if args.output is None:
+            parser.error("Reference perception requires --output.")
+        source = args.reference.resolve(strict=True)
+        path = args.output.resolve()
+        if path.exists() or path == source:
+            parser.error("Reference observation output must be new.")
+        path.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        if args.output is not None:
+            parser.error("--output is only for reference perception.")
+        run = args.run.resolve(strict=True)
+        baseline = json.loads((run / "report.json").read_text(encoding="utf-8"))
+        if not baseline.get("passed") or not baseline.get("completed"):
+            raise ValueError("A completed, validated generation run is required.")
+        source = run / "hero.png"
+        path = run / "visual_review.json"
     with Image.open(source) as img:
         image = img.convert("RGB")
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("CUDA BF16 unavailable.")
+    free, _ = torch.cuda.mem_get_info()
+    if free < 11 * 2**30:
+        raise RuntimeError("Insufficient free VRAM; stop llama-server before running Molmo.")
     processor = AutoProcessor.from_pretrained(
         MODEL, revision=REVISION, local_files_only=True, trust_remote_code=True,
     )
@@ -43,8 +61,8 @@ def main():
         "model": MODEL, "revision": REVISION, "image": source.name,
         "image_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
         "resolution": list(image.size), "tasks": [], "points": [],
+        "input_kind": "reference" if args.reference else "generated_render",
     }
-    path = run / "visual_review.json"
     for name, prompt, tokens in (
         ("caption", "Describe the planet, trees, terrain, colors and lighting.", 256),
         ("point", "Point to five distinct visible trees on the planet.", 256),
@@ -85,6 +103,8 @@ def main():
                         report["points"].append({"x": x, "y": y, "label": item.get("label")})
         path.write_text(json.dumps(report, indent=2), encoding="utf-8")
         del inputs, result, ids
+    report["completed"] = True
+    path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2), flush=True)
     print(f"Visual review: {path}", flush=True)
 
