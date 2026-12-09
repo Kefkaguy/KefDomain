@@ -1,0 +1,56 @@
+"""Bounded, Blender-independent forest planet specification and scatter planner."""
+
+import math
+import random
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class PlanetSpec:
+    seed: int = 42
+    radius: float = 3.0
+    subdivisions: int = 5
+    relief: float = 0.055
+    tree_count: int = 70
+    min_chord: float = 0.20
+
+    def __post_init__(self):
+        for key, low, high in (
+            ("seed", 0, 2**32 - 1), ("subdivisions", 3, 6), ("tree_count", 0, 300),
+        ):
+            value = getattr(self, key)
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f"{key} must be an integer in [{low}, {high}].")
+        for key, low, high in (
+            ("radius", 0.5, 20.0), ("relief", 0.0, 0.12), ("min_chord", 0.12, 0.8),
+        ):
+            value = getattr(self, key)
+            if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+                raise ValueError(f"{key} must be a finite number in [{low}, {high}].")
+
+
+def terrain_radius(direction, spec):
+    x, y, z = direction
+    phase = (spec.seed % 10000) * 0.013
+    field = (
+        0.55 * math.sin(5 * x + phase) * math.cos(4 * y - phase)
+        + 0.30 * math.sin(7 * z + 2 * x + phase)
+        + 0.15 * math.cos(11 * y - 3 * z)
+    )
+    return spec.radius * (1 + spec.relief * field)
+
+
+def scatter_directions(spec):
+    """Uniform sphere candidates with deterministic bounded rejection."""
+    rng = random.Random(spec.seed)
+    points = []
+    for _ in range(max(1000, spec.tree_count * 500)):
+        if len(points) == spec.tree_count:
+            return points
+        z = rng.uniform(-1, 1)
+        azimuth = rng.uniform(0, math.tau)
+        radial = math.sqrt(max(0, 1 - z * z))
+        candidate = (radial * math.cos(azimuth), radial * math.sin(azimuth), z)
+        if all(math.dist(candidate, p) >= spec.min_chord for p in points):
+            points.append(candidate)
+    raise ValueError(f"Cannot place {spec.tree_count} trees at requested spacing; got {len(points)}.")
