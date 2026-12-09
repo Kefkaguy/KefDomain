@@ -20,6 +20,7 @@ from src.grounded_edit import (
     verify_resize,
 )
 from src.proposal_retry import validated_proposal
+from src.revision_integrity import verify_transition
 from src.scene_plan import validate_scene
 from src.tool_routing import routing_schema, validate_route
 from src.topology_edit import bevel_schema, bevel_width_limit, validate_bevel, verify_bevel
@@ -300,6 +301,9 @@ def main():
             verify_bevel(original, actual, revised, authorized, operation)
             if operation is not None
             else verify_candidate(original, actual, revised, authorized["id"], expected)
+        )
+        verified["revision_integrity"] = verify_transition(
+            original, actual, authorized["id"], hashes,
         )
         report.update(status="geometry_validated", verification=verified, candidate=str(candidate))
         write_json(path, report)
