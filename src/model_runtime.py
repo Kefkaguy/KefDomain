@@ -13,12 +13,18 @@ PORT = 8080
 
 def require_free_port():
     """Never terminate or attach to an unrelated listener."""
-    try:
-        conn = socket.create_connection((HOST, PORT), timeout=1)
-    except ConnectionRefusedError:
-        return
-    with conn:
-        raise RuntimeError("Port 8080 is occupied. Stop your existing llama-server first.")
+    # A TCP connection probe can time out on Windows even without a listener.
+    # Test whether the actual local address can be bound instead.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            probe.bind((HOST, PORT))
+        except OSError as exc:
+            raise RuntimeError(
+                f"Cannot bind {HOST}:{PORT}; port may be occupied or reserved. "
+                "Stop any existing llama-server and check local port availability."
+            ) from exc
 
 
 def server_command(executable, model):
