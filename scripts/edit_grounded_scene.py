@@ -20,6 +20,7 @@ from src.grounded_edit import (
     verify_resize,
 )
 from src.scene_plan import validate_scene
+from src.topology_edit import bevel_schema, validate_bevel, verify_bevel
 
 SYSTEM = (
     "You are a spatial modeling agent. Use the supplied grounded object identity and "
@@ -101,6 +102,7 @@ def main():
     parser.add_argument("--target", required=True, help="Exact target phrase from triad.")
     parser.add_argument("--goal", required=True)
     parser.add_argument("--output", type=Path, help="Optional new experiment directory.")
+    parser.add_argument("--operation", choices=("primitive", "bevel"), default="primitive")
     parser.add_argument("--expect-axis", choices=("x", "y", "z"))
     parser.add_argument("--expect-factor", type=float)
     args = parser.parse_args()
@@ -108,6 +110,8 @@ def main():
         parser.error("Goal length must be 1 to 1000 characters.")
     if (args.expect_axis is None) != (args.expect_factor is None):
         parser.error("Resize expectation requires both axis and factor.")
+    if args.operation == "bevel" and args.expect_axis is not None:
+        parser.error("Resize expectations cannot be combined with bevel.")
     run = args.run.resolve(strict=True)
     source, original, image, facts, grounded, interpretation, hashes = load_evidence(run)
     plan = validate_scene(json.dumps(original["plan"]))
@@ -115,6 +119,8 @@ def main():
         authorized = authorize_target(plan, grounded["tasks"], interpretation, args.target)
     except ValueError as exc:
         parser.error(str(exc))
+    if args.operation == "bevel" and authorized["primitive"] != "box":
+        parser.error("Bevel currently supports original box meshes only.")
     # The target gate runs before contacting Qwen or launching Blender.
     print(f"Grounded target: {args.target} -> {authorized['id']}", flush=True)
     blender = args.blender.resolve(strict=True)
@@ -152,25 +158,48 @@ def main():
             "local_z_axis_world": measured["local_z_axis_world"],
             "ray_hits": task["points"],
         }
-        prompt = (
-            "Inspect the actual render and apply the user goal only to the authorized object. "
-            "Return object (its complete revised spec: id, primitive, location, dimensions, "
-            "rotation_deg, color) and reason. Preserve all attributes not requested to change. "
-            "The model must calculate any requested new dimensions. Do not add or delete objects. "
-            f"Goal: {args.goal}. Grounded evidence: {json.dumps(evidence, separators=(',', ':'))}."
-        )
-        print("Qwen is planning an edit using Molmo/Blender grounding.", flush=True)
-        response = ask(image, prompt, target_schema(authorized), system=SYSTEM, max_tokens=800)
-        write_json(output / "model_response.json", response)
-        revised, changes = apply_grounded_edit(plan, authorized, answer(response))
-        proposed = next(o for o in revised["objects"] if o["id"] == authorized["id"])
+        extra = []
+        operation = None
         expected = None
-        if args.expect_axis is not None:
-            expected = verify_resize(authorized, proposed, args.expect_axis, args.expect_factor)
+        print("Qwen is planning an edit using Molmo/Blender grounding.", flush=True)
+        if args.operation == "bevel":
+            prompt = (
+                "Choose a single all-edge bevel for the authorized box. Width is a local "
+                "space offset, at most 20% of its smallest dimension. Segments: 1 to 6. "
+                "Preserve every transform, material and overall local extent. "
+                f"Goal: {args.goal}. Grounded evidence: {json.dumps(evidence)}."
+            )
+            response = ask(
+                image, prompt, bevel_schema(authorized), system=SYSTEM, max_tokens=600,
+            )
+            write_json(output / "model_response.json", response)
+            operation = validate_bevel(answer(response), authorized)
+            write_json(output / "bevel_plan.json", operation)
+            extra = ["--bevel-plan", str(output / "bevel_plan.json")]
+            revised = plan
+            changes = {"added": [], "removed": [], "modified": [authorized["id"]],
+                       "unchanged": [o["id"] for o in plan["objects"]
+                                     if o["id"] != authorized["id"]]}
+            proposed = authorized
+        else:
+            prompt = (
+                "Inspect the actual render and apply the user goal only to the authorized object. "
+                "Return object (its complete revised spec: id, primitive, location, dimensions, "
+                "rotation_deg, color) and reason. Preserve all attributes not requested to change. "
+                "The model must calculate any requested new dimensions. "
+                "Do not add or delete objects. "
+                f"Goal: {args.goal}. Grounded evidence: {json.dumps(evidence)}."
+            )
+            response = ask(image, prompt, target_schema(authorized), system=SYSTEM, max_tokens=800)
+            write_json(output / "model_response.json", response)
+            revised, changes = apply_grounded_edit(plan, authorized, answer(response))
+            proposed = next(o for o in revised["objects"] if o["id"] == authorized["id"])
+            if args.expect_axis is not None:
+                expected = verify_resize(authorized, proposed, args.expect_axis, args.expect_factor)
         write_json(output / "plan.json", revised)
         report.update(
             status="executing", changes=changes, proposed_object=proposed,
-            expected_dimensions=expected,
+            expected_dimensions=expected, topology_operation=operation,
         )
         write_json(path, report)
         print(json.dumps({"changes": changes, "proposed_object": proposed}, indent=2), flush=True)
@@ -180,11 +209,15 @@ def main():
         run_blender(
             blender, "build_scene.py",
             ["--plan", str(output / "plan.json"), "--output-dir", str(candidate),
-             "--source-dir", str(source)],
+             "--source-dir", str(source), *extra],
             output / "blender.log",
         )
         actual = read_json(candidate / "report.json")
-        verified = verify_candidate(original, actual, revised, authorized["id"], expected)
+        verified = (
+            verify_bevel(original, actual, revised, authorized, operation)
+            if operation is not None
+            else verify_candidate(original, actual, revised, authorized["id"], expected)
+        )
         report.update(status="geometry_validated", verification=verified, candidate=str(candidate))
         write_json(path, report)
         print("Geometry postconditions passed. Rendering calibrated candidate views.", flush=True)
@@ -206,7 +239,7 @@ def main():
         report.update(
             status="completed", source_unchanged=True,
             candidate_view=str(new_image), candidate_view_sha256=digest(new_image),
-            note="Measured resize and protected geometry checks are not collision or safety tests.",
+            note="Measured geometry checks are not collision or safety tests.",
         )
         write_json(path, report)
         print(json.dumps(report, indent=2), flush=True)
