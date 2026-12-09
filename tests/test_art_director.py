@@ -9,7 +9,7 @@ from src.planet_spec import PlanetSpec, scatter_directions
 PLAN = {
     "tree_count": 70, "relief": 0.08, "distribution": "groves",
     "tree_style": "varied", "palette": "autumn", "lighting": "cinematic",
-    "reason": "Introduce a varied forest and stronger lighting.",
+    "terrain_style": "alpine", "reason": "Introduce a varied forest and stronger lighting.",
 }
 
 
@@ -22,6 +22,7 @@ def test_art_plan_preserves_geometry_contract():
     assert proposed.min_chord == current.min_chord
     assert proposed.lighting == "cinematic"
     assert proposed.tree_style == "varied"
+    assert proposed.terrain_style == "alpine"
     assert reason == PLAN["reason"]
 
 
@@ -56,7 +57,7 @@ def test_reject_duplicate_field():
 def test_reject_no_op():
     raw = json.dumps(PLAN | {
         "relief": 0.055, "distribution": "uniform", "tree_style": "classic",
-        "palette": "green", "lighting": "soft",
+        "palette": "green", "lighting": "soft", "terrain_style": "rolling",
     })
     with pytest.raises(ValueError, match="No change"):
         validate_art_plan(PlanetSpec(), raw)
