@@ -22,7 +22,7 @@ flowchart TD
     R --> K
 ```
 
-The diagram shows the intended combined architecture. The Qwen–Blender modeling loop and the staged Molmo → Blender → Qwen inspection path have both completed local experiments. A staged single-object grounded edit has also succeeded. Sequential model lifecycle management and a grounded bevel have been demonstrated. Bounded dynamic tool selection is implemented and awaits verification; iterative cross-model correction and external reference reconstruction remain research goals.
+The diagram shows the intended combined architecture. The Qwen–Blender modeling loop and the staged Molmo → Blender → Qwen inspection path have both completed local experiments. A staged single-object grounded edit has also succeeded. Sequential model lifecycle management and a grounded bevel have been demonstrated. Bounded dynamic tool selection and manually resumed validation-feedback recovery have succeeded on the crate fixture; iterative cross-model correction and external reference reconstruction remain research goals.
 
 | Component | Responsibility |
 | --- | --- |
@@ -53,7 +53,10 @@ Blender is authoritative for geometry it can measure. AI-generated captions, poi
 | Grounded single-object editing | Verified on one fixture | Seat width 6 → 7.2; five protected geometry summaries unchanged; unresolved leg edit blocked |
 | Managed sequential model handoff | Verified on one fixture | Backrest thickness 0.25 → 0.30; automated startup and shutdown; 116.255 s recorded stages |
 | Grounded topology operation | Verified on one fixture | Seat 8 → 96 vertices, 12 → 188 triangles; five protected mesh fingerprints identical |
-| Automatic tool selection and managed scene preparation | Implemented, runtime test pending | Qwen chooses primitive/bevel/unsupported; new asset creation and inspection under an owned server |
+| Managed scene preparation | Verified on crate fixture | Ten generated objects; calibrated views and managed shutdown |
+| Automatic tool selection | Verified for one bevel choice | Qwen selected the lid and bevel; parameter validation initially blocked execution |
+| Validation-feedback recovery | Verified on crate fixture | Reused triad; corrected width to 0.139; all nine protected mesh fingerprints unchanged |
+| Sequential revision integrity | Implemented, runtime test pending | Parent artifact hashes, protected mesh fingerprints, connectivity checks and fresh candidate calibration |
 | Unified tool agent | Pending | General-purpose dynamic tool selection and iterative re-perception |
 | Reference-driven reconstruction | Pending | No external-image reconstruction demonstrated |
 | General topology editing and scientific benchmarking | Pending | Current generic engine is primitive-based |
@@ -78,6 +81,8 @@ These are individual local experiments, not population-level benchmarks.
 | Grounded resize | Measured width 7.199999809265137, target postcondition passed, source unchanged; unresolved target correctly rejected |
 | Managed grounded resize | 1/1 targets grounded; measured thickness 0.30000001192092896; five protected objects unchanged in measured geometry; owned server stopped |
 | Managed grounded bevel | 0.05 width, 3 segments, 98 faces, preserved local extents, 115.498 s recorded stages |
+| Crate preparation | Ten primitives, 217.609 s recorded stages; recognizable asset, basic aesthetics |
+| Crate bevel recovery | First retry accepted; 0.139 width, three segments; nine protected meshes unchanged; 84.199 s recorded stages |
 | Latest reported unit-test run | 85/85 passed in 0.40 s; two Ruff findings subsequently fixed in Git, recheck pending |
 
 A key research finding is that successful execution does not imply successful reasoning. The model initially misread the bench's orientation from a rear-facing render. Supplying multiple calibrated views and measured object axes corrected the error on that example. Likewise, neutral comparison contradicted earlier artistic selections. These findings motivate independent verification rather than reliance on model self-assessment.
@@ -107,7 +112,7 @@ Full collision detection, structural stability, general manifold/topology valida
 | 6. Scientific evaluation | Establish fixed datasets, independent ground truth, repeated trials, latency/VRAM tracking, baselines and ablation studies; evaluate fidelity, geometric validity, task completion and failure modes |
 | 7. Usability and distribution | Consolidate CLI/tool interface, dependency locking, documentation, portable setup, licensing and release criteria |
 
-The forest planet and bench are experimental fixtures, not the final product. The grounded single-object edit gate has passed. The [managed model handoff](docs/managed-model-handoff.md) has also passed on one fixture. The [grounded bevel experiment](docs/grounded-topology-experiment.md) also passed. The next immediate gate is the [automatic tool routing experiment on a new asset](docs/automatic-tool-routing.md). Later controlled comparisons must establish whether the perception model improves results.
+The forest planet and bench are experimental fixtures, not the final product. The grounded single-object edit gate has passed. The [managed model handoff](docs/managed-model-handoff.md) has also passed on one fixture. The [grounded bevel experiment](docs/grounded-topology-experiment.md) also passed. The [automatic tool routing experiment on a new asset](docs/automatic-tool-routing.md) selected the correct bevel; a boundary rejection required resumed correction. The next gate is sequential revision integrity: apply a second edit to the saved beveled crate without losing its prior geometry. Later controlled comparisons must establish whether the perception model improves results.
 
 ### Research hypothesis
 
