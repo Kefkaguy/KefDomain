@@ -114,7 +114,7 @@ These are individual local experiments, not population-level benchmarks.
 | Crate bevel recovery | First retry accepted; 0.139 width, three segments; nine protected meshes unchanged; 84.199 s recorded stages |
 | Sequential crate body bevel | 0.08 width, 3 segments; 12 → 188 body triangles; lid retains 188 triangles; all nine protected meshes unchanged; 140.219 s recorded stages |
 | Reference pilot 001 | 7,920 / 12,640 / 6,920 triangles; 0/2 revisions accepted; reference unchanged; major ocean/continent mismatch |
-| Latest reported unit-test run | 142/142 passed in 0.58 s; one Ruff import-order diagnostic fixed; new reference tests and lint verification pending |
+| Latest reported unit-test run | 162/162 passed in 0.61 s; three B023 diagnostics in the coastal test fixture subsequently fixed; post-fix lint and MCP integration verification pending |
 
 A key research finding is that successful execution does not imply successful reasoning. The model initially misread the bench's orientation from a rear-facing render. Supplying multiple calibrated views and measured object axes corrected the error on that example. Likewise, neutral comparison contradicted earlier artistic selections. These findings motivate independent verification rather than reliance on model self-assessment.
 
