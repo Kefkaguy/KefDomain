@@ -56,7 +56,7 @@ Enable the addon in Blender, start its loopback server on port 9876, and keep a 
 .\.venv\Scripts\python.exe scripts/blender_mcp_smoke.py --uvx "$uvx" --output outputs/mcp/smoke-001
 ```
 
-See [Blender MCP integration and live agent instructions](docs/blender-mcp-integration.md) for the next reference-driven modeling command, safety boundaries and acceptance gates. The new agent uses approval by default; unattended generated code requires external OS isolation. The smoke-002 runtime test discovered 11 tools, inspected the default cube scene, and captured a viewport image using look. Model-generated writes are not yet verified. The next work is actual tool execution, Molmo integration, controlled checkpoints and independent geometry checks—not more object-specific generators.
+See [Blender MCP integration and live agent instructions](docs/blender-mcp-integration.md) for the next reference-driven modeling command, safety boundaries and acceptance gates. The new agent uses approval by default; unattended generated code requires external OS isolation. The smoke-002 runtime test discovered 11 tools, inspected the default cube scene, and captured a viewport image using look. Model-generated writes subsequently ran in planet-001, but the reference reconstruction failed. The enhanced --spatial-feedback path now integrates generic measured geometry and pinned Molmo reference/viewport observations; test it locally before further expansion. Controlled checkpoints, calibrated grounding, collision checks and export/reimport remain pending—not more object-specific generators.
 
 ## What we have accomplished
 
@@ -66,7 +66,8 @@ See [Blender MCP integration and live agent instructions](docs/blender-mcp-integ
 | Molmo inference | Verified | Pinned model loaded locally; pointing and segmentation exercised |
 | Headless Blender | Verified | Mesh creation, rendering, geometric checks and GLB export |
 | Upstream Blender MCP bridge | Read-only smoke test verified | 11 tools discovered; default cube scene inspected; viewport image returned by look |
-| Qwen-driven live MCP modeling loop | Implemented, runtime test pending | Runtime-generated Blender Python, bounded steps, visual feedback and approval gate |
+| Qwen-driven live MCP modeling loop | Execution verified; reconstruction failed | 4/5 calls without exceptions, one final mesh, no trees; five-step limit reached |
+| Live Molmo and mathematical feedback | Implemented, runtime test pending | Generic topology/material measurement, before/after mesh deltas, sequential model swapping and improved viewport framing |
 | Procedural forest planet | Verified | Editable multi-view scene with 70 trees and saved spatial memory |
 | Molmo-to-Blender grounding | Verified on a fixture | Five distinct visible trees resolved to actual mesh IDs |
 | Multimodal Qwen planning | Verified | Local model analyzed actual renders and returned validated plans |
