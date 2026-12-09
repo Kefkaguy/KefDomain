@@ -1,35 +1,205 @@
 # KefDomain
 
-KefDomain is an experimental, model-independent spatial intelligence framework for autonomous 3D modeling and verification.
+**An experimental local spatial intelligence framework for AI-directed 3D modeling, perception, and geometric verification.**
 
-## Initial objective
+KefDomain investigates whether a reasoning model, specialized visual perception, and a deterministic 3D engine can cooperate to construct editable scenes, inspect their geometry, and correct their own mistakes. The long-term objective is a general-purpose, model-independent spatial agent, rather than a collection of asset-specific generators.
 
-Generate an editable low-poly forest planet in Blender from a reference image, validate its geometry, and iteratively correct defects. This is a research objective, not an implemented capability.
+**Status:** Research prototype / pre-alpha. The Qwen–Blender modeling loop is working locally. Molmo–Blender grounding has been demonstrated separately; a staged three-component inspection pipeline is implemented and awaiting its first end-to-end run.
 
-## Phase 0
+## Architecture
 
-1. Establish the repository and isolated Python environment.
-2. Verify CUDA execution and evaluate Molmo 3 4B independently.
-3. Verify headless Blender modeling, rendering and export, then Blender MCP.
-4. Connect a configurable reasoning model.
+```mermaid
+flowchart TD
+    U[User goal or reference image] --> K[KefDomain orchestration and scene memory]
+    K --> Q[Qwen: visual reasoning and planning]
+    Q --> V[Validate structured scene plan or edit]
+    V --> B[Blender: geometry, rendering and export]
+    B --> R[Rendered views and measured geometry]
+    R --> Q
+    R --> M[Molmo 3: image-space localization]
+    M --> G[Blender raycasting: object IDs and world coordinates]
+    G --> K
+    R --> K
+```
+
+The diagram shows the intended combined architecture. The Qwen–Blender loop and Molmo–Blender grounding have been exercised independently; the new Molmo → Blender → Qwen inspection path has not yet been verified end to end. Reference-image reconstruction and autonomous cross-model editing remain research goals.
+
+| Component | Responsibility |
+| --- | --- |
+| Qwen (local llama.cpp server, reported Qwen4) | Interpret rendered images, propose creative decisions, design object assemblies, and reason about measured geometry |
+| Molmo 3 4B | Localize visible features and produce specialized visual observations |
+| Blender 4.5 LTS | Execute geometry operations, render calibrated views, measure scene geometry, resolve image pixels to mesh intersections, and export editable assets |
+| KefDomain | Validate structured plans, dispatch allowlisted operations, maintain scene IDs and experiment records, and manage candidate revisions |
+
+Blender is authoritative for geometry it can measure. AI-generated captions, point selections, semantic labels and aesthetic judgments remain hypotheses until checked. The current backends use headless Blender Python, **not Blender MCP**.
+
+## What we have accomplished
+
+| Milestone | Status | Evidence |
+| --- | --- | --- |
+| Local GPU environment | Verified | CUDA FP32 and BF16 smoke tests passed |
+| Molmo inference | Verified | Pinned model loaded locally; pointing and segmentation exercised |
+| Headless Blender | Verified | Mesh creation, rendering, geometric checks and GLB export |
+| Procedural forest planet | Verified | Editable multi-view scene with 70 trees and saved spatial memory |
+| Molmo-to-Blender grounding | Verified on a fixture | Five distinct visible trees resolved to actual mesh IDs |
+| Multimodal Qwen planning | Verified | Local model analyzed actual renders and returned validated plans |
+| Autonomous artistic revision | Verified | Qwen selected changes, Blender executed, Qwen reviewed the result |
+| Iterative refinement | Verified | Two consecutive candidate revisions generated and reviewed |
+| Neutral visual evaluation | Verified | Audit exposed inconsistent artistic selection; conservative acceptance gate implemented, runtime verification pending |
+| Generic object construction | Verified | Qwen designed a six-object bench without an asset-specific template |
+| Saved-scene editing | Verified | Existing bench objects resized and repositioned; source artifacts preserved |
+| Multi-view spatial inspection | Verified | Qwen correctly identified seating-facing view and backrest tilt from measured axes |
+| Three-component inspection | Implemented, integration test pending | Molmo pixels → Blender ray hits → Qwen interpretation |
+| Automatic model switching and unified tool agent | Pending | Current triad requires a manual model-server handoff |
+| Reference-driven reconstruction | Pending | No external-image reconstruction demonstrated |
+| General topology editing and scientific benchmarking | Pending | Current generic engine is primitive-based |
+
+### Experimental results
+
+These are individual local experiments, not population-level benchmarks.
+
+| Experiment | Observed result |
+| --- | --- |
+| Molmo pointing fixture | Approximately 1.56-pixel localization error for one synthetic circle |
+| Molmo segmentation fixture | IoU approximately 0.984 on one synthetic mask |
+| Molmo numerical depth/normal probe | 0/8 valid numerical outputs on one synthetic scene versus 8/8 on one real-image control; accuracy of the real-image estimates was not established |
+| Initial forest planet | 70 trees, 141 meshes, 7,920 triangles; basic geometry checks passed |
+| First autonomous artistic revision | 70 trees, three crown variants, 9,484 triangles; Blender execution 7.404 s; zero reported validation issues |
+| Two-step refinement | 2/2 iterations completed; original reviewer accepted both candidates |
+| Neutral counterbalanced audit | 0/2 original selections supported; one comparison inconclusive, the other consistently preferred the previous scene |
+| Generic construction | Six independently specified box primitives formed a recognizable bench |
+| Generic editing | Leg height reduced from 4.35 to 2.10 scene units; seat top lowered from 4.65 to 2.40; original files preserved |
+| Multi-view review | Correctly selected positive-Y view and interpreted backrest axis [0, -0.1736, 0.9848] as backward tilt |
+| Latest reported unit-test run | 85/85 passed in 0.40 s; two Ruff findings subsequently fixed in Git, recheck pending |
+
+A key research finding is that successful execution does not imply successful reasoning. The model initially misread the bench's orientation from a rear-facing render. Supplying multiple calibrated views and measured object axes corrected the error on that example. Likewise, neutral comparison contradicted earlier artistic selections. These findings motivate independent verification rather than reliance on model self-assessment.
+
+### Current modeling capabilities
+
+- Create editable boxes, spheres, cylinders and cones with model-chosen dimensions, positions, Euler rotations and material colors (up to 32 objects per generic plan).
+- Add, remove, resize, transform, recolor or replace primitive-based objects in an existing generated scene using persistent IDs.
+- Measure local mesh dimensions, world-space bounding boxes, axes, endpoints, triangle counts and basic edge incidence.
+- Render multiple calibrated camera views, preserve image hashes and camera matrices, and export BLEND/GLB files.
+- Run bounded forest-planet revisions with retained candidate histories and visual feedback.
+- Resolve model-selected image pixels to first visible Blender mesh intersections, including world position, surface normal and optical-axis depth.
+- Reject invalid plans, unsupported operations, unknown IDs and out-of-range parameters before execution.
+
+Full collision detection, structural stability, general manifold/topology validation, semantic correctness and external reference fidelity are **not** established by these checks. A raycast hit establishes geometry at a selected pixel, not that the model selected the correct semantic object.
+
+## Remaining roadmap
+
+| Phase | Deliverables |
+| --- | --- |
+| 1. Integrated perception | Execute the staged triad on the calibrated bench views; verify target-specific hit IDs against known objects; retain misses and raw responses |
+| 2. Unified orchestration | Automatically manage model lifecycles and GPU memory, expose reusable inspect/render/ground/edit tools, maintain traceable scene state, and support bounded recovery and retries |
+| 3. General modeling | Add validated bevel, extrusion, subdivision, booleans, topology operations, object relationships, transforms and collision checks; consider Blender MCP as an optional backend |
+| 4. Reference-image workflow | Accept external reference images, localize features with Molmo, infer a scene plan with Qwen, build editable geometry, and compare calibrated renders to references |
+| 5. Autonomous correction | Combine grounded perception with general-purpose edits, deterministic checks, multi-view review, conservative candidate selection and rollback |
+| 6. Scientific evaluation | Establish fixed datasets, independent ground truth, repeated trials, latency/VRAM tracking, baselines and ablation studies; evaluate fidelity, geometric validity, task completion and failure modes |
+| 7. Usability and distribution | Consolidate CLI/tool interface, dependency locking, documentation, portable setup, licensing and release criteria |
+
+The forest planet and bench are experimental fixtures, not the final product. The next immediate gate is the three-component inspection test, followed by a grounded edit loop that demonstrates whether the perception model actually improves modeling results.
+
+### Research hypothesis
+
+Test whether specialized visual perception plus deterministic geometry feedback improves a general reasoning model's ability to create and correct editable 3D scenes. The proposed evaluation compares Qwen + Blender against configurations with Molmo grounding, measured geometry feedback, persistent scene memory and iterative correction. Compare on the same tasks and budgets, with independent criteria and multiple trials. No superiority, universal spatial intelligence, or world-first claim has been established.
 
 ## Local development (Windows PowerShell)
 
-Install Git and uv, then run:
+### Verified development environment
+
+Reported target: NVIDIA RTX 5060 Ti 16 GB, approximately 32 GB system RAM, Windows, Python 3.11.18, PyTorch 2.11.0 + CUDA 12.8, Blender 4.5.16 LTS, and a local llama.cpp server. Model inference speed and memory usage depend on configuration. The two models have not been demonstrated running concurrently on this GPU; the first triad uses sequential execution.
+
+Install Git, uv, Blender and llama.cpp separately. A CUDA-capable PyTorch installation is required for the Molmo experiments. For a fresh Python environment:
 
 ```powershell
 uv python install 3.11
 uv venv --python 3.11
 uv pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
+uv pip install "transformers==5.5.3" "accelerate==1.16.0" "huggingface-hub==1.33.0" "numpy==2.4.6" "pillow==13.0.0" "pytest>=8,<10" "ruff>=0.9,<1"
 .\.venv\Scripts\python.exe scripts/check_cuda.py
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-CUDA and model performance must be verified on the target hardware before further integration. Never commit secrets, model weights or generated research outputs.
+This records the reported working package versions; it is not yet a fully locked or clean-install-tested environment. Use the pinned Molmo checkpoint `allenai/Molmo3-4B` at revision `652d8f8166420a34bab1cde0a841290eb1c43f4d` in the local Hugging Face cache. Its custom model code requires explicit review and trust. The inference scripts intentionally use local cached model files.
+
+For the reasoning experiments, launch your compatible multimodal GGUF model with its vision projector using llama.cpp. The current scripts target `http://127.0.0.1:8080/v1/chat/completions`. The exact local Qwen checkpoint and projector hashes still need to be recorded for reproducibility. Do not expose the server publicly.
+
+### Run examples
+
+Set the Blender executable path (adjust for your installation):
+
+```powershell
+$blender = "C:\Program Files\Blender Foundation\Blender 4.5\blender.exe"
+```
+
+**Generate the procedural baseline (no reasoning server required):**
+
+```powershell
+& $blender --background --factory-startup --python-exit-code 1 --python scripts/generate_forest_planet.py
+```
+
+**Create a generic scene (local reasoning server required):**
+
+```powershell
+.\.venv\Scripts\python.exe scripts/create_generic_scene.py --blender "$blender" --goal "Create a stylized wooden park bench with a seat, backrest and four supporting legs."
+```
+
+**Edit and inspect an existing generic scene:**
+
+```powershell
+$scene = "outputs/generic_scenes/REPLACE_WITH_RUN_ID/scene"
+.\.venv\Scripts\python.exe scripts/edit_generic_scene.py --run "$scene" --blender "$blender" --goal "Improve proportions and visual coherence."
+.\.venv\Scripts\python.exe scripts/inspect_generic_scene.py --run "$scene" --blender "$blender" --goal "Inspect object orientation and select the best view."
+```
+
+**Run the first triad integration experiment (pending verification):**
+
+Use the directory produced by the inspection script. Stop llama-server before perception to free VRAM. Set the model cache path to the existing cache. Choose target descriptions appropriate for the selected scene and view.
+
+```powershell
+$env:HF_HOME = "$HOME\AIModels\huggingface"
+.\.venv\Scripts\python.exe scripts/triad_inspect.py perceive --inspection outputs/generic_inspections/REPLACE_WITH_RUN_ID --view positive_y --target "seat surface" --target "backrest panel" --target "one supporting leg" --output outputs/triad/bench-001 --blender "$blender" --trust-remote-code
+```
+
+Once perception and grounding succeed, restart llama-server and execute:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/triad_inspect.py reason --run outputs/triad/bench-001
+```
+
+The output directory must not already exist when starting perception. The two stages share the same saved evidence. No automatic model switching is implemented yet.
+
+## Repository structure
+
+```text
+KefDomain/
+  src/          Model-independent validation, scene specifications and policies
+  scripts/      Local inference, Blender workers, experiments and orchestration
+  tests/        Unit tests for contracts, geometry logic and review policies
+  configs/      Project configuration
+  docs/         Experimental protocols, results and limitations
+  outputs/      Local generated scenes, renders and reports (not committed)
+```
+
+### Research notes
+
+- [Initial feasibility protocol](docs/feasibility.md)
+- [Molmo BF16 baseline](docs/molmo-bf16-baseline.md)
+- [Molmo 3D control](docs/molmo-3d-control-baseline.md)
+- [Forest planet baseline](docs/forest-planet-baseline.md)
+- [Autonomous artistic revision](docs/artistic-revision.md)
+- [First iterative refinement](docs/refinement-first-loop.md)
+- [Visual evaluation audit](docs/visual-audit.md)
+- [Generic modeling](docs/generic-scene-baseline.md)
+- [Saved-scene editing](docs/generic-edit-baseline.md)
+- [Multi-view spatial inspection](docs/generic-spatial-inspection.md)
 
 ## Research principles
 
-Model independence, deterministic geometry, reproducible experiments, bounded execution and evidence-based evaluation. Blender is authoritative for exact scene geometry; visual model outputs are estimates.
+Model independence, deterministic measurement, bounded execution, explicit uncertainty, reproducibility and evidence-based evaluation. Preserve original scenes, record failed candidates and raw model outputs, and distinguish semantic estimates from geometry facts. Do not execute arbitrary model-generated code. Keep secrets, model weights and large generated outputs out of Git.
 
 ## Status and licensing
 
-Pre-alpha. No public software license has been selected yet.
+Pre-alpha research software. No public software license has been selected yet. Third-party models and dependencies retain their respective licenses.
