@@ -28,7 +28,7 @@ The first runtime experiment should use a clear forest planet with visible veget
 
 The initial preset-driven pilot completed with poor resemblance and zero of two accepted revisions. Procedural ocean geometry was added but has not been runtime-tested. These are optional baselines; the primary agent must generate new Blender operations at runtime through the upstream MCP interface. See [Blender MCP integration](blender-mcp-integration.md).
 
-**Immediate gates:** live MCP inspection and screenshots passed; verify Qwen-generated modeling steps on the same reference; integrate Molmo and calibrated geometry feedback, safe checkpoints and rollback. The original v0.1 planet remains the acceptance fixture, not a hardcoded asset recipe.
+**Immediate gates:** live MCP inspection and screenshots passed; Qwen-generated modeling executed but reference fidelity failed; standalone generic mathematical inspection passed smoke-005. Run the combined Molmo/Qwen/MCP/measurement experiment next, then verify calibrated grounding, safe checkpoints and rollback. The original v0.1 planet remains the acceptance fixture, not a hardcoded asset recipe.
 
 Remaining release gates after MCP integration:
 1. Run the reference workflow locally; confirm source integrity, full reports and exports; record failures or no improvement.
