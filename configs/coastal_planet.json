@@ -1,0 +1,14 @@
+{
+  "seed": 42,
+  "radius": 3,
+  "subdivisions": 5,
+  "relief": 0.1,
+  "tree_count": 45,
+  "min_chord": 0.2,
+  "distribution": "groves",
+  "tree_style": "varied",
+  "palette": "green",
+  "lighting": "soft",
+  "terrain_style": "rolling",
+  "ocean_coverage": 0.5
+}
