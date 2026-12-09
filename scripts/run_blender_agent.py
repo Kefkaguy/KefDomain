@@ -2,9 +2,12 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import shutil
+import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageOps
@@ -14,8 +17,9 @@ sys.path.insert(0, str(ROOT))
 from direct_forest_revision import answer, ask, write_json
 
 from src.blender_bridge import CODE_TOOL, call, capture, connect_blender, inspect_scene
+from src.live_geometry import compact_measurement, delta, frame, measure
 from src.mcp_agent_policy import ACTION_SCHEMA, execution_approved, validate_action
-from src.model_runtime import owned_server, server_command
+from src.model_runtime import owned_server, require_free_port, server_command
 
 STATE_CODE = (
     "import bpy, json\n"
@@ -43,6 +47,42 @@ def comparison(reference, viewport, destination):
     canvas.save(destination)
 
 
+async def molmo_observe(image, work, kind, goal):
+    target = work / "molmo.json"
+    log_path = work / "molmo.log"
+    command = [
+        sys.executable, "-u", str(ROOT / "scripts" / "review_forest_planet.py"),
+        "--reference", str(image), "--output", str(target),
+        "--input-kind", kind, "--trust-remote-code",
+        "--caption-prompt",
+        "Describe visible geometry, object arrangement, shapes, colors, and defects. "
+        "Distinguish visible observations from uncertain estimates. User goal: " + goal,
+        "--point-prompt", "Point to up to five distinct visible objects or important features.",
+    ]
+
+    def run_worker():
+        with log_path.open("wb") as log:
+            subprocess.run(
+                command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
+                timeout=900, check=True,
+            )
+
+    print(f"Molmo {kind} observation: {log_path}", flush=True)
+    await asyncio.to_thread(run_worker)
+    data = json.loads(target.read_text(encoding="utf-8"))
+    if data.get("completed") is not True or (
+        data["image_sha256"] != hashlib.sha256(image.read_bytes()).hexdigest()
+    ):
+        raise RuntimeError("Incomplete or mismatched Molmo observation.")
+    caption = next(t["answer"] for t in data["tasks"] if t["name"] == "caption")
+    return {
+        "caption": str(caption.get("text", caption))[:650],
+        "points": data["points"][:5],
+        "resolution": data["resolution"],
+        "note": "Estimated image-space observations, not calibrated 3D measurements.",
+    }
+
+
 async def run(args):
     uvx, llama = shutil.which(args.uvx), shutil.which(args.server_exe)
     if uvx is None or llama is None:
@@ -63,7 +103,8 @@ async def run(args):
         "status": "starting", "goal": args.goal, "reference": str(reference),
         "steps": [], "human_approval_required": not args.isolated_unattended,
         "reference_fidelity_verified": False, "collision_verified": False,
-        "molmo_integrated": False,
+        "molmo_integrated": False, "spatial_feedback_requested": args.spatial_feedback,
+        "mesh_measurement_integrated": False, "molmo_observations": 0,
     }
 
     def save():
@@ -78,14 +119,43 @@ async def run(args):
                 raise RuntimeError("Use a new, unsaved, completely empty Blender scene.")
             report["initial_state"] = initial
             command = server_command(llama, args.server_model)
-            with owned_server(command, output / "llama.log", ROOT):
+            if args.spatial_feedback:
+                command[command.index("-c") + 1] = "8192"
+            reference_evidence = None
+            if args.spatial_feedback:
+                require_free_port()
+                reference_evidence = await molmo_observe(
+                    output / "reference.png", output, "reference", args.goal,
+                )
+                report["reference_observation"] = reference_evidence
+                report["molmo_observations"] += 1
+                save()
+            # Baseline retains one Qwen server. Spatial mode swaps models per decision.
+            lifecycle = nullcontext() if args.spatial_feedback else owned_server(
+                command, output / "llama.log", ROOT,
+            )
+            with lifecycle:
                 feedback = "No previous modeling actions."
                 for index in range(1, args.steps + 1):
                     work = output / f"step-{index:02d}"
                     work.mkdir()
                     scene = await inspect_scene(session, tools, args.goal)
                     (work / "scene.txt").write_text(scene, encoding="utf-8")
+                    before = None
+                    viewport_evidence = None
+                    if args.spatial_feedback:
+                        before = await measure(session, tools, args.goal)
+                        write_json(work / "geometry_before.json", before)
+                        report["mesh_measurement_integrated"] = True
+                        await frame(session, tools, args.goal)
                     await capture(session, tools, args.goal, work / "before.png")
+                    if args.spatial_feedback and before["mesh_objects"]:
+                        viewport_evidence = await molmo_observe(
+                            work / "before.png", work, "viewport", args.goal,
+                        )
+                        report["molmo_observations"] += 1
+                        report["molmo_integrated"] = True
+                        save()
                     comparison(output / "reference.png", work / "before.png", work / "input.png")
                     prompt = (
                         "The left panel is the reference and the right panel is the live Blender "
@@ -102,12 +172,31 @@ async def run(args):
                         f"Previous result: {feedback[:1600]}\n"
                         f"Step {index} of {args.steps}."
                     )
+                    if args.spatial_feedback:
+                        prompt += (
+                            "\nUse measured evidence, not print claims. If a prior step failed or "
+                            "made no relevant change, diagnose state before attempting dependent "
+                            "operations. Do not repeat the same failed selection. "
+                            "Mesh counts refer to base geometry, not evaluated modifiers. "
+                            "Viewport uses solid diffuse material colors, not final rendered shading. "
+                            "Set diffuse_color as well as Principled colors for visible feedback. "
+                            "Use valid Blender API: BMesh face.normal after normal_update(); "
+                            "assign material slots before assigning face indices. "
+                            "Do not repeatedly move shared vertices via adjacent faces. "
+                            f"\nMeasured scene: {json.dumps(compact_measurement(before, 4))[:1700]}"
+                            f"\nReference Molmo: {reference_evidence['caption'][:450]}"
+                            f"\nViewport Molmo: {json.dumps(viewport_evidence)[:650]}"
+                        )
                     print(f"Step {index}: Qwen planning from live Blender image.", flush=True)
-                    response = await asyncio.to_thread(
-                        ask, work / "input.png", prompt, ACTION_SCHEMA,
-                        system="You are a Blender modeling agent. Return only structured JSON.",
-                        max_tokens=1800,
-                    )
+                    reasoning = owned_server(command, work / "llama.log", ROOT) if (
+                        args.spatial_feedback
+                    ) else nullcontext()
+                    with reasoning:
+                        response = await asyncio.to_thread(
+                            ask, work / "input.png", prompt, ACTION_SCHEMA,
+                            system="You are a Blender modeling agent. Return only structured JSON.",
+                            max_tokens=1800,
+                        )
                     write_json(work / "model_response.json", response)
                     try:
                         decision = validate_action(answer(response))
@@ -143,17 +232,40 @@ async def run(args):
                     if observed["filepath"]:
                         raise RuntimeError("Unexpected file change; stop and inspect Blender.")
                     entry["observed_state"] = observed
+                    change = None
+                    if args.spatial_feedback:
+                        after = await measure(session, tools, args.goal)
+                        write_json(work / "geometry_after.json", after)
+                        change = delta(before, after)
+                        entry["mesh_delta"] = change
+                        if change["measured_mesh_unchanged"] and not error:
+                            entry["status"] = "executed_no_measured_mesh_change"
+                        await frame(session, tools, args.goal)
                     await capture(session, tools, args.goal, work / "after.png")
                     feedback = (
                         f"Previous goal: {decision['reason']}. "
-                        f"Tool error: {error}. Result: {text[:1000]}. State: {observed}."
+                        f"Tool error: {error}. Result: {text[:700]}. State: {observed}."
                     )
+                    if change is not None:
+                        feedback += f" Measured mesh delta: {json.dumps(change)[:500]}."
                     save()
                 else:
                     report["status"] = "step_limit_reached"
             report["final_state"] = await state(session, tools, args.goal)
+            if args.spatial_feedback:
+                final_measurement = await measure(session, tools, args.goal)
+                write_json(output / "geometry_final.json", final_measurement)
+                await frame(session, tools, args.goal)
             await capture(session, tools, args.goal, output / "final.png")
             report["owned_server_stopped"] = True
+            if args.spatial_feedback and final_measurement["mesh_objects"]:
+                final_work = output / "final_observation"
+                final_work.mkdir()
+                report["final_observation"] = await molmo_observe(
+                    output / "final.png", final_work, "viewport", args.goal,
+                )
+                report["molmo_observations"] += 1
+                report["molmo_integrated"] = True
     except BaseException as exc:
         report.update(status="failed", error=str(exc))
         save()
@@ -173,11 +285,16 @@ def main():
     parser.add_argument("--server-exe", default="llama-server")
     parser.add_argument("--server-model", required=True)
     parser.add_argument("--steps", type=int, choices=range(1, 13), default=5)
+    parser.add_argument("--spatial-feedback", action="store_true",
+                        help="Enable sequential Molmo and generic measured mesh feedback.")
+    parser.add_argument("--trust-remote-code", action="store_true")
     parser.add_argument("--isolated-unattended", action="store_true",
                         help="Only for a disposable OS-isolated environment, not your main PC.")
     args = parser.parse_args()
     if not 1 <= len(args.goal.strip()) <= 1000:
         parser.error("Goal length must be 1 to 1000 characters.")
+    if args.spatial_feedback and not args.trust_remote_code:
+        parser.error("Spatial feedback requires explicit --trust-remote-code for pinned Molmo.")
     if args.isolated_unattended:
         print("Unattended code execution requires external OS isolation. MCP is not a sandbox.")
         if input("Confirm disposable isolated environment by typing ISOLATED: ") != "ISOLATED":
