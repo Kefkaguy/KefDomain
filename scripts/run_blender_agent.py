@@ -334,8 +334,8 @@ def main():
     parser.add_argument("--seed", type=int, help="Optional reasoning-provider seed.")
     parser.add_argument("--reasoning-url", help="Full chat-completions URL for a typed-mode endpoint.")
     parser.add_argument("--steps", type=int, choices=range(1, 13), default=5)
-    parser.add_argument("--mode", choices=("kernel", "qwen", "inspection"), default="kernel",
-                        help="Typed file transactions, original MCP baseline, or MCP with inspection.")
+    parser.add_argument("--mode", choices=("kernel", "python", "qwen", "inspection"), default="kernel",
+                        help="Typed transactions, reviewed Python transactions, or live MCP baselines.")
     parser.add_argument("--blender", default="blender", help="Blender executable for typed mode.")
     parser.add_argument("--source", type=Path, help="Optional trusted source .blend for typed mode.")
     parser.add_argument("--retries", type=int, choices=(1, 2, 3), default=3,
@@ -358,9 +358,9 @@ def main():
     if not (2 <= args.worker_calls <= 100 and 1 <= args.seconds <= 14400
             and 1 <= args.worker_seconds <= 900):
         parser.error("Worker calls must be 2–100; time limits are 1–14400 and 1–900 seconds.")
-    if args.mode == "kernel":
+    if args.mode in {"kernel", "python"}:
         if args.isolated_unattended:
-            parser.error("--isolated-unattended applies only to Python baselines.")
+            parser.error("Transactional modes do not bypass code review; use the legacy baseline only in an externally isolated environment.")
         if args.reasoning_url:
             url = urlsplit(args.reasoning_url)
             if not url.hostname or url.username or url.password or not (

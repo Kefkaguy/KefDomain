@@ -11,6 +11,8 @@ from direct_forest_revision import API, answer, ask
 from moge_geometry import observe_moge
 from PIL import Image, ImageOps
 
+from src.mcp_agent_policy import ACTION_SCHEMA, execution_approved, validate_action
+from src.python_transaction import execute_python
 from src.model_runtime import owned_server, require_free_port, server_command
 from src.proposal_retry import validated_proposal
 from src.spatial_registry import DECISION_SCHEMA, catalog, decision, prompt_catalog
@@ -35,6 +37,7 @@ def feedback(result):
 
 def run_kernel(args, compare_images, molmo_observe):
     started = monotonic()
+    python_mode = args.mode == "python"
     moge_python = os.environ.get("KEFDOMAIN_MOGE_PYTHON") if args.spatial_feedback else None
     moge_seed = bool(moge_python and os.environ.get("KEFDOMAIN_MOGE_SEED") == "1")
     blender_path = shutil.which(args.blender)
@@ -68,6 +71,7 @@ def run_kernel(args, compare_images, molmo_observe):
               "molmo_peak_reserved_gib": None}
     report["perception_provider"] = "moge-3" if moge_python else (
         "molmo" if args.spatial_feedback else "none")
+    report["control_mode"] = "reviewed_blender_python" if python_mode else "typed_registry"
     report_path = output / "agent_report.json"
     write_json(output / "operation_catalog.json", catalog())
 
@@ -131,7 +135,8 @@ def run_kernel(args, compare_images, molmo_observe):
             reference_observation = perceive(normalized, output, "reference") if args.spatial_feedback else None
         if reference_observation is not None:
             write_json(output / "reference_spatial_observation.json", reference_observation)
-        measured = nullcontext() if args.spatial_feedback or not command else owned_server(
+        swap_models = args.spatial_feedback and not moge_python
+        measured = nullcontext() if swap_models or not command else owned_server(
             command, output / "llama.log", ROOT, timeout=remaining(600))
         last = {"status": "initialized"}
         with measured:
@@ -205,15 +210,43 @@ def run_kernel(args, compare_images, molmo_observe):
                                "If a seed object exists, inspect and refine it; it is a centered, scaled open surface "
                                "and can contain background. Preserve or remove only as supported by the goal. "
                                "The dense NPZ is retained for deterministic processing, not model-generated coordinates.")
+                if python_mode:
+                    prompt = (
+                        "Act as an expert Blender Python modeler. Left image is the reference; right is "
+                        "the current preview. Return JSON with action execute, finish, or blocked; "
+                        "reason (short text), code (Python string; empty for finish/blocked). "
+                        "Use bpy, bmesh, mathutils, numpy and math freely for modeling. "
+                        "Your code runs in Object Mode on a copy of the accepted scene. "
+                        "Do not save/load files, start processes, use network, install packages, "
+                        "access preferences, or create persistent handlers/scripts. "
+                        "Host saves and independently reopens each candidate. "
+                        "Use stable object names. Preserve useful geometry; replace only with a better "
+                        "candidate. Respect 128 scene objects, 100000 vertices and 150000 triangles "
+                        "(each for base/evaluated totals). Return to Object Mode. "
+                        "MoGe maps, if present, are provided as a dict named geometry: "
+                        "points[H,W,3] OpenCV camera XYZ, depth[H,W], normal[H,W,3], "
+                        "valid[H,W], normal_valid[H,W], rgb[H,W,3], intrinsics[3,3] normalized. "
+                        "Filter with valid before using points; mask is not segmentation. "
+                        "Camera to Blender axes (x,z,-y); do not assume absolute scale. "
+                        "Estimate missing geometry explicitly; no asset-specific templates. "
+                        "Use measured geometry rather than inventing all coordinates. "
+                        f"\nGoal: {args.goal}\nRevision: {tx.revision}\n"
+                        f"Scene: {json.dumps(scene_context(scene))[:2200]}\n"
+                        f"Previous feedback: {json.dumps(last)[:1200]}\n"
+                        f"Reference metadata: {json.dumps(reference_observation)[:1800]}\n"
+                        f"Viewport measurements: {json.dumps(observation)[:900]}"
+                    )
                 current = {}
                 saw_rejection = False
 
                 def propose(retry, attempt, *, current=current, comparison=comparison, prompt=prompt, directory=directory):
                     current.clear()
                     try:
-                        response = ask(comparison, prompt + "\n" + retry, DECISION_SCHEMA,
+                        response = ask(comparison, prompt + "\n" + retry,
+                                       ACTION_SCHEMA if python_mode else DECISION_SCHEMA,
                                        system="Return a single modeling decision as JSON.",
-                                       max_tokens=2200, timeout=remaining(120),
+                                       max_tokens=3200 if python_mode else 2200,
+                                       timeout=remaining(300 if python_mode else 120),
                                        endpoint=args.reasoning_url or API,
                                        model=args.server_model if args.reasoning_url else None,
                                        api_key=os.getenv("KEFDOMAIN_API_KEY") if args.reasoning_url else None,
@@ -230,7 +263,27 @@ def run_kernel(args, compare_images, molmo_observe):
                     except (OSError, KeyError, IndexError, TypeError, AttributeError) as exc:
                         raise ValueError(f"Reasoning endpoint failed: {exc}") from exc
 
-                def validate(raw, *, current=current):
+                def validate(raw, *, current=current, directory=directory):
+                    if python_mode:
+                        try:
+                            proposal = validate_action(raw)
+                        except SyntaxError as exc:
+                            raise ValueError(f"Invalid Python syntax: {exc}") from exc
+                        current["decision"] = proposal
+                        if proposal["action"] != "execute":
+                            return proposal
+                        if not execution_approved(proposal["code"]):
+                            current["approval"] = False
+                            return {"action": "blocked", "reason": "User declined execution", "code": ""}
+                        current["approval"] = True
+                        result = execute_python(
+                            tx, proposal["code"], directory,
+                            output / "moge" / "geometry.npz" if moge_python else None,
+                        )
+                        current["result"] = feedback(result)
+                        if result["status"] != "accepted":
+                            raise ValueError(f"{result['code']}: {result['detail']}")
+                        return proposal
                     proposal = decision(raw, tx.revision)
                     current["decision"] = proposal
                     if proposal["action"] != "execute":
@@ -263,7 +316,7 @@ def run_kernel(args, compare_images, molmo_observe):
                     save()
 
                 lifecycle = owned_server(command, directory / "llama.log", ROOT, timeout=remaining(600)) if (
-                    args.spatial_feedback and command
+                    swap_models and command
                 ) else nullcontext()
                 with lifecycle:
                     try:
@@ -273,7 +326,9 @@ def run_kernel(args, compare_images, molmo_observe):
                         last = {"status": "rejected", "unresolved": str(exc)[:700], **current.get("result", {})}
                         continue
                 if proposal["action"] != "execute":
-                    report.update(status="model_finished" if proposal["action"] == "finish" else "model_blocked",
+                    status = ("stopped_by_user" if current.get("approval") is False else
+                              "model_finished" if proposal["action"] == "finish" else "model_blocked")
+                    report.update(status=status,
                                   model_reason=proposal["reason"])
                     break
                 last = current["result"]
