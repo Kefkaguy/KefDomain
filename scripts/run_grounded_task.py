@@ -1,0 +1,151 @@
+"""Run perception, local reasoning and a grounded edit with a managed model handoff."""
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from time import perf_counter
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from src.model_runtime import owned_server, require_free_port, server_command
+from src.spatial_inspection import VIEW_NAMES
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def stage(name, script, arguments, output, report, *, timeout):
+    report["status"] = name
+    write_json(output / "task_report.json", report)
+    log_path = output / f"{name}.log"
+    print(f"{name}: see {log_path}", flush=True)
+    started = perf_counter()
+    try:
+        with log_path.open("wb") as log:
+            subprocess.run(
+                [sys.executable, "-u", str(ROOT / "scripts" / script), *arguments],
+                cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=timeout,
+            )
+    finally:
+        report["stage_seconds"][name] = round(perf_counter() - started, 3)
+        write_json(output / "task_report.json", report)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--inspection", type=Path, required=True)
+    parser.add_argument("--view", choices=VIEW_NAMES, required=True)
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--goal", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--blender", type=Path, required=True)
+    parser.add_argument("--server-exe", default="llama-server")
+    parser.add_argument("--server-model", required=True, help="Existing llama.cpp -hf model spec.")
+    parser.add_argument("--trust-remote-code", action="store_true")
+    parser.add_argument("--expect-axis", choices=("x", "y", "z"))
+    parser.add_argument("--expect-factor", type=float)
+    args = parser.parse_args()
+    if not args.trust_remote_code:
+        parser.error("Review pinned Molmo code and pass --trust-remote-code explicitly.")
+    if (args.expect_axis is None) != (args.expect_factor is None):
+        parser.error("Supply both resize expectation options or neither.")
+    if not 1 <= len(args.target.strip()) <= 120 or not 1 <= len(args.goal.strip()) <= 1000:
+        parser.error("Invalid target or goal length.")
+    exe = shutil.which(args.server_exe)
+    if exe is None:
+        parser.error("llama-server not found; provide --server-exe.")
+    inspection = args.inspection.resolve(strict=True)
+    if read_json(inspection / "inspection_report.json").get("status") != "completed":
+        parser.error("Use a completed calibrated inspection.")
+    blender = args.blender.resolve(strict=True)
+    if not blender.is_file():
+        parser.error("Expected Blender executable.")
+    require_free_port()
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    triad = output / "triad"
+    edit = output / "edit"
+    command = server_command(exe, args.server_model)
+    report = {
+        "status": "starting", "inspection": str(inspection), "target": args.target,
+        "goal": args.goal, "server_command": command, "stage_seconds": {},
+        "triad": str(triad), "edit": str(edit), "server_managed": False,
+        "semantic_accuracy_verified": False,
+    }
+    path = output / "task_report.json"
+    write_json(path, report)
+    try:
+        stage(
+            "perception", "triad_inspect.py",
+            ["perceive", "--inspection", str(inspection), "--view", args.view,
+             "--target", args.target, "--output", str(triad), "--blender", str(blender),
+             "--trust-remote-code"],
+            output, report, timeout=900,
+        )
+        perception = read_json(triad / "pipeline_report.json")
+        if perception["status"] != "ready_for_reasoning":
+            raise RuntimeError("Perception did not reach the expected handoff state.")
+        report["grounding_summary"] = perception["grounding_summary"]
+        if not perception["grounding_summary"]["grounded_points"]:
+            report["status"] = "blocked_unresolved"
+            write_json(path, report)
+            print("No grounded target. Edit blocked before starting Qwen.", flush=True)
+            return
+        report["status"] = "starting_owned_server"
+        write_json(path, report)
+        print("Molmo process exited. Starting owned Qwen server.", flush=True)
+        started = perf_counter()
+        with owned_server(command, output / "server.log", ROOT) as process:
+            report["stage_seconds"]["server_startup"] = round(perf_counter() - started, 3)
+            report["server_managed"] = True
+            report["owned_server_pid"] = process.pid
+            stage(
+                "reasoning", "triad_inspect.py", ["reason", "--run", str(triad)],
+                output, report, timeout=900,
+            )
+            reasoning = read_json(triad / "pipeline_report.json")
+            if reasoning["status"] != "completed":
+                raise RuntimeError("Grounded reasoning did not complete.")
+            findings = reasoning["interpretation"]["findings"]
+            if len(findings) != 1 or findings[0]["object_id"] == "unresolved":
+                report["status"] = "blocked_unresolved"
+            else:
+                extra = []
+                if args.expect_axis is not None:
+                    extra = ["--expect-axis", args.expect_axis,
+                             "--expect-factor", str(args.expect_factor)]
+                stage(
+                    "editing", "edit_grounded_scene.py",
+                    ["--run", str(triad), "--blender", str(blender),
+                     "--target", args.target, "--goal", args.goal, "--output", str(edit), *extra],
+                    output, report, timeout=1500,
+                )
+                result = read_json(edit / "grounded_edit_report.json")
+                if result["status"] != "completed":
+                    raise RuntimeError("Grounded edit did not complete.")
+                report.update(
+                    status="completed", verification=result["verification"],
+                    candidate=result["candidate"], candidate_view=result["candidate_view"],
+                    source_unchanged=result["source_unchanged"],
+                )
+        report["owned_server_stopped"] = True
+    except BaseException as exc:
+        report.update(status="failed", error=str(exc))
+        write_json(path, report)
+        print(f"Task report: {path}", flush=True)
+        raise
+    write_json(path, report)
+    print(json.dumps(report, indent=2), flush=True)
+    print(f"Task report: {path}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
