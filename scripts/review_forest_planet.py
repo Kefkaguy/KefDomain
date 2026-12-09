@@ -21,10 +21,15 @@ def main():
     source_group.add_argument("--run", type=Path)
     source_group.add_argument("--reference", type=Path)
     parser.add_argument("--output", type=Path, help="New observation JSON path for a reference.")
+    parser.add_argument("--caption-prompt", default="Describe the planet, trees, terrain, colors and lighting.")
+    parser.add_argument("--point-prompt", default="Point to five distinct visible trees on the planet.")
+    parser.add_argument("--input-kind", choices=("reference", "viewport"))
     parser.add_argument("--trust-remote-code", action="store_true")
     args = parser.parse_args()
     if not args.trust_remote_code:
         parser.error("Review pinned model code before enabling remote code.")
+    if args.input_kind and not args.reference:
+        parser.error("--input-kind requires --reference.")
     if args.reference:
         if args.output is None:
             parser.error("Reference perception requires --output.")
@@ -61,11 +66,11 @@ def main():
         "model": MODEL, "revision": REVISION, "image": source.name,
         "image_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
         "resolution": list(image.size), "tasks": [], "points": [],
-        "input_kind": "reference" if args.reference else "generated_render",
+        "input_kind": args.input_kind or ("reference" if args.reference else "generated_render"),
     }
     for name, prompt, tokens in (
-        ("caption", "Describe the planet, trees, terrain, colors and lighting.", 256),
-        ("point", "Point to five distinct visible trees on the planet.", 256),
+        ("caption", args.caption_prompt, 256),
+        ("point", args.point_prompt, 256),
     ):
         torch.cuda.reset_peak_memory_stats()
         start = perf_counter()
