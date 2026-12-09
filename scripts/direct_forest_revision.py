@@ -31,7 +31,8 @@ def image_part(path):
     }
 
 
-def ask(image, prompt, schema=None, *, system=None, max_tokens=768):
+def ask(image, prompt, schema=None, *, system=None, max_tokens=768, timeout=600,
+        endpoint=API, model=None, api_key=None, seed=None):
     payload = {
         "messages": [
             {"role": "system", "content": system or (
@@ -41,15 +42,24 @@ def ask(image, prompt, schema=None, *, system=None, max_tokens=768):
             {"role": "user", "content": [image_part(image), {"type": "text", "text": prompt}]},
         ],
         "temperature": 0.25, "max_tokens": max_tokens, "stream": False,
-        "reasoning_effort": "none",
     }
+    if endpoint == API and model is None:
+        payload["reasoning_effort"] = "none"
+    if seed is not None:
+        payload["seed"] = seed
     if schema is not None:
-        payload["response_format"] = {"type": "json_object", "schema": schema}
+        payload["response_format"] = {"type": "json_object"}
+        if endpoint == API and model is None:
+            payload["response_format"]["schema"] = schema
+    if model is not None:
+        payload["model"] = model
     request = Request(
-        API, data=json.dumps(payload).encode("utf-8"),
+        endpoint, data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST",
     )
-    with urlopen(request, timeout=600) as response:
+    if api_key:
+        request.add_unredirected_header("Authorization", f"Bearer {api_key}")
+    with urlopen(request, timeout=timeout) as response:
         raw = response.read(2_000_001)
     if len(raw) > 2_000_000:
         raise ValueError("Model response exceeds limit.")

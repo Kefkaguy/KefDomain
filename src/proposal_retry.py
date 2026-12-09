@@ -6,8 +6,9 @@ def validated_proposal(propose, validate, record, *, max_attempts=3, initial_fee
         raise ValueError("Expected one to three attempts.")
     feedback = initial_feedback
     for attempt in range(1, max_attempts + 1):
-        raw = propose(feedback, attempt)
+        raw = ""
         try:
+            raw = propose(feedback, attempt)
             value = validate(raw)
         except ValueError as exc:
             record(attempt, raw, str(exc))

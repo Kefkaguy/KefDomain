@@ -159,6 +159,8 @@ Test whether specialized visual perception plus deterministic geometry feedback 
 
 ## Local development (Windows PowerShell)
 
+The typed geometry agent is the default in `scripts/run_blender_agent.py`. It proposes operations from a discoverable registry and publishes only accepted Blender checkpoints. See the [operation contract and manual verification runbook](docs/spatial-engine.md) for the typed agent and the four study configurations. The original live Blender MCP paths remain available through `--mode qwen` and `--mode inspection`.
+
 ### Verified development environment
 
 Reported target: NVIDIA RTX 5060 Ti 16 GB, approximately 32 GB system RAM, Windows, Python 3.11.18, PyTorch 2.11.0 + CUDA 12.8, Blender 4.5.16 LTS, and a local llama.cpp server. Model inference speed and memory usage depend on configuration. The two models have not been demonstrated running concurrently on this GPU; the first triad uses sequential execution.

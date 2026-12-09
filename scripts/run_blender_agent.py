@@ -1,4 +1,4 @@
-"""Use Qwen-generated Blender Python through upstream MCP, with observed feedback."""
+"""Run the typed Blender agent or an explicit live MCP experimental baseline."""
 
 import argparse
 import asyncio
@@ -9,6 +9,8 @@ import subprocess
 import sys
 from contextlib import nullcontext
 from pathlib import Path
+from time import monotonic
+from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw, ImageOps
 
@@ -47,7 +49,7 @@ def comparison(reference, viewport, destination):
     canvas.save(destination)
 
 
-async def molmo_observe(image, work, kind, goal):
+async def molmo_observe(image, work, kind, goal, *, timeout=900):
     target = work / "molmo.json"
     log_path = work / "molmo.log"
     command = [
@@ -64,7 +66,7 @@ async def molmo_observe(image, work, kind, goal):
         with log_path.open("wb") as log:
             subprocess.run(
                 command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
-                timeout=900, check=True,
+                timeout=timeout, check=True,
             )
 
     print(f"Molmo {kind} observation: {log_path}", flush=True)
@@ -81,11 +83,15 @@ async def molmo_observe(image, work, kind, goal):
         "caption": str(caption)[:650],
         "points": data["points"][:5],
         "resolution": data["resolution"],
+        "peak_reserved_gib": max((task["peak_reserved_gib"] for task in data["tasks"]),
+                                 default=None),
         "note": "Estimated image-space observations, not calibrated 3D measurements.",
     }
 
 
 async def run(args):
+    started = monotonic()
+    measured_feedback = args.spatial_feedback or args.mode == "inspection"
     uvx, llama = shutil.which(args.uvx), shutil.which(args.server_exe)
     if uvx is None or llama is None:
         raise RuntimeError("Cannot find uvx or llama-server; use absolute executable paths.")
@@ -103,6 +109,11 @@ async def run(args):
     path = output / "agent_report.json"
     report = {
         "status": "starting", "goal": args.goal, "reference": str(reference),
+        "mode": "legacy_spatial" if args.spatial_feedback else "B" if measured_feedback else "A",
+        "reasoning_model": args.server_model, "model_seed": args.seed,
+        "reference_sha256": hashlib.sha256(reference.read_bytes()).hexdigest(),
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0},
+        "model_responses": 0, "responses_with_usage": 0,
         "steps": [], "human_approval_required": not args.isolated_unattended,
         "reference_fidelity_verified": False, "collision_verified": False,
         "molmo_integrated": False, "spatial_feedback_requested": args.spatial_feedback,
@@ -111,6 +122,7 @@ async def run(args):
     }
 
     def save():
+        report["runtime_seconds"] = round(monotonic() - started, 3)
         write_json(path, report)
 
     save()
@@ -146,7 +158,7 @@ async def run(args):
                     (work / "scene.txt").write_text(scene, encoding="utf-8")
                     before = None
                     viewport_evidence = None
-                    if args.spatial_feedback:
+                    if measured_feedback:
                         before = await measure(session, tools, args.goal)
                         write_json(work / "geometry_before.json", before)
                         report["mesh_measurement_integrated"] = True
@@ -175,7 +187,7 @@ async def run(args):
                         f"Previous result: {feedback[:1600]}\n"
                         f"Step {index} of {args.steps}."
                     )
-                    if args.spatial_feedback:
+                    if measured_feedback:
                         prompt += (
                             "\nUse measured evidence, not print claims. If a prior step failed or "
                             "made no relevant change, diagnose state before attempting dependent "
@@ -198,10 +210,17 @@ async def run(args):
                         response = await asyncio.to_thread(
                             ask, work / "input.png", prompt, ACTION_SCHEMA,
                             system="You are a Blender modeling agent. Return only structured JSON.",
-                            max_tokens=1800,
+                            max_tokens=1800, seed=args.seed,
                         )
                     if viewport_evidence is not None:
                         report["molmo_feedback_turns"] += 1
+                    report["model_responses"] += 1
+                    if isinstance(response.get("usage"), dict):
+                        report["responses_with_usage"] += 1
+                        for key in report["usage"]:
+                            value = response["usage"].get(key)
+                            if type(value) is int:
+                                report["usage"][key] += value
                     write_json(work / "model_response.json", response)
                     try:
                         decision = validate_action(answer(response))
@@ -238,7 +257,7 @@ async def run(args):
                         raise RuntimeError("Unexpected file change; stop and inspect Blender.")
                     entry["observed_state"] = observed
                     change = None
-                    if args.spatial_feedback:
+                    if measured_feedback:
                         after = await measure(session, tools, args.goal)
                         write_json(work / "geometry_after.json", after)
                         change = delta(before, after)
@@ -257,10 +276,17 @@ async def run(args):
                 else:
                     report["status"] = "step_limit_reached"
             report["final_state"] = await state(session, tools, args.goal)
-            if args.spatial_feedback:
+            if measured_feedback:
                 final_measurement = await measure(session, tools, args.goal)
                 write_json(output / "geometry_final.json", final_measurement)
                 await frame(session, tools, args.goal)
+            else:
+                # Collect evaluation evidence only after the baseline closes its modeling loop.
+                try:
+                    final_measurement = await measure(session, tools, args.goal)
+                    write_json(output / "geometry_final.json", final_measurement)
+                except (RuntimeError, ValueError) as exc:
+                    report["final_measurement_error"] = str(exc)
             await capture(session, tools, args.goal, output / "final.png")
             report["owned_server_stopped"] = True
             if args.spatial_feedback and final_measurement["mesh_objects"]:
@@ -289,7 +315,18 @@ def main():
     parser.add_argument("--port", type=int, default=9876)
     parser.add_argument("--server-exe", default="llama-server")
     parser.add_argument("--server-model", required=True)
+    parser.add_argument("--seed", type=int, help="Optional reasoning-provider seed.")
+    parser.add_argument("--reasoning-url", help="Full chat-completions URL for a typed-mode endpoint.")
     parser.add_argument("--steps", type=int, choices=range(1, 13), default=5)
+    parser.add_argument("--mode", choices=("kernel", "qwen", "inspection"), default="kernel",
+                        help="Typed file transactions, original MCP baseline, or MCP with inspection.")
+    parser.add_argument("--blender", default="blender", help="Blender executable for typed mode.")
+    parser.add_argument("--source", type=Path, help="Optional trusted source .blend for typed mode.")
+    parser.add_argument("--retries", type=int, choices=(1, 2, 3), default=3,
+                        help="Maximum proposals per typed modeling decision, including the first.")
+    parser.add_argument("--worker-calls", type=int, default=25)
+    parser.add_argument("--seconds", type=int, default=3600)
+    parser.add_argument("--worker-seconds", type=int, default=120)
     parser.add_argument("--spatial-feedback", action="store_true",
                         help="Enable sequential Molmo and generic measured mesh feedback.")
     parser.add_argument("--trust-remote-code", action="store_true")
@@ -298,8 +335,29 @@ def main():
     args = parser.parse_args()
     if not 1 <= len(args.goal.strip()) <= 1000:
         parser.error("Goal length must be 1 to 1000 characters.")
+    if args.seed is not None and not 0 <= args.seed < 2**32:
+        parser.error("Seed must be an unsigned 32-bit integer.")
     if args.spatial_feedback and not args.trust_remote_code:
         parser.error("Spatial feedback requires explicit --trust-remote-code for pinned Molmo.")
+    if not (2 <= args.worker_calls <= 100 and 1 <= args.seconds <= 14400
+            and 1 <= args.worker_seconds <= 900):
+        parser.error("Worker calls must be 2–100; time limits are 1–14400 and 1–900 seconds.")
+    if args.mode == "kernel":
+        if args.isolated_unattended:
+            parser.error("--isolated-unattended applies only to Python baselines.")
+        if args.reasoning_url:
+            url = urlsplit(args.reasoning_url)
+            if not url.hostname or url.username or url.password or not (
+                url.scheme == "https" or url.scheme == "http" and url.hostname in {
+                    "localhost", "127.0.0.1", "::1"}
+            ):
+                parser.error("Use an HTTPS reasoning endpoint or loopback HTTP, without URL credentials.")
+        from run_spatial_agent import run_kernel
+
+        run_kernel(args, comparison, molmo_observe)
+        return
+    if args.source or args.reasoning_url:
+        parser.error("--source and --reasoning-url apply only to typed mode.")
     if args.isolated_unattended:
         print("Unattended code execution requires external OS isolation. MCP is not a sandbox.")
         if input("Confirm disposable isolated environment by typing ISOLATED: ") != "ISOLATED":

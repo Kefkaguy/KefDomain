@@ -1,0 +1,238 @@
+"""Discoverable operation contracts and validation shared by host and Blender."""
+
+import json
+import math
+from dataclasses import dataclass
+
+from src.scene_plan import unique_keys
+
+MAX_BATCH = 4
+MAX_OBJECTS = 128
+MAX_TRIANGLES = 150_000
+MAX_VERTICES = 100_000
+MAX_ELEMENTS = 300_000
+EXTENT = 10_000
+
+
+def number(low=-EXTENT, high=EXTENT):
+    return {"type": "number", "minimum": low, "maximum": high}
+
+
+def integer(low, high):
+    return {"type": "integer", "minimum": low, "maximum": high}
+
+
+def array(item, low, high):
+    return {"type": "array", "items": item, "minItems": low, "maxItems": high}
+
+
+def enum(*values):
+    return {"type": "string", "enum": list(values)}
+
+
+def record(required, optional=None):
+    return {"type": "object", "properties": {**required, **(optional or {})},
+            "required": list(required), "additionalProperties": False}
+
+
+ID = {"type": "string", "minLength": 1, "maxLength": 63}
+VECTOR = array(number(), 3, 3)
+POSITIVE = number(1e-6, EXTENT)
+BOOL = {"type": "boolean"}
+BOUNDS = array(VECTOR, 2, 2)
+REGION = {"bounds": BOUNDS}
+TRANSFORM = {"location": VECTOR, "rotation": VECTOR, "scale": array(POSITIVE, 3, 3)}
+CONTACT = record({"target": ID, "surface": ID, "anchor": VECTOR,
+                  "max_gap": POSITIVE}, {"up": VECTOR, "max_angle": number(0, 180)})
+CONSTRAINTS = record({}, {
+    "max_triangles": integer(1, MAX_TRIANGLES), "protected": array(ID, 1, MAX_OBJECTS),
+    "preserve_topology": array(ID, 1, MAX_OBJECTS),
+    "max_displacement": record({"objects": array(ID, 1, MAX_OBJECTS), "limit": POSITIVE}),
+    "max_edge_strain": record({"objects": array(ID, 1, MAX_OBJECTS), "limit": number(0, EXTENT)}),
+    "no_self_intersection": array(ID, 1, 16),
+    "no_collision": array(array(ID, 2, 2), 1, 24),
+    "min_clearance": array(record({"objects": array(ID, 2, 2), "distance": POSITIVE}), 1, 24),
+    "contact": array(CONTACT, 1, 16),
+})
+
+
+@dataclass(frozen=True)
+class Operation:
+    description: str
+    parameters: dict
+    preconditions: str
+    effects: str
+    postconditions: str
+    space: str = "world"
+    geometry: str = "mesh objects"
+
+
+OPERATIONS = {
+    "create": Operation("Create a generic primitive", record(
+        {"id": ID, "kind": enum("box", "sphere", "icosphere", "cylinder", "cone", "plane")},
+        {**TRANSFORM, "segments": integer(8, 64)}), "Unused id", "Add one object", "Mesh exists",
+        geometry="primitives"),
+    "mesh": Operation("Create a custom mesh from vertices and polygon loops", record(
+        {"id": ID, "vertices": array(VECTOR, 1, 128),
+         "faces": array(array(integer(0, 127), 3, 32), 1, 128)}, TRANSFORM),
+        "Unused id; indices in range; simple face loops", "Add one object", "Valid mesh",
+        space="object-local vertices, world transform", geometry="indexed polygons"),
+    "duplicate": Operation("Make an independent object and mesh copy", record(
+        {"target": ID, "id": ID}, TRANSFORM), "Existing target and unused id",
+        "Add independent object", "Source preserved"),
+    "remove": Operation("Remove one mesh object", record({"target": ID}),
+        "Writable object without children", "Remove target", "ID absent"),
+    "transform": Operation("Set location, Euler rotation in radians or scale", record(
+        {"target": ID}, TRANSFORM), "Unparented transform without drivers or constraints",
+        "Change transform", "Requested fields set"),
+    "material": Operation("Assign an RGBA material to complete faces in a region", record(
+        {"target": ID, "rgba": array(number(0, 1), 4, 4)}, REGION),
+        "Region includes at least one complete face", "Assign new material", "Face slots valid"),
+    "deform": Operation("Apply one snapshot-based displacement per vertex", record(
+        {"target": ID, "mode": enum("directional", "normal", "noise", "smooth", "taper",
+                                     "twist", "bend"), "amount": number()},
+        {**REGION, "direction": VECTOR, "center": VECTOR, "radius": POSITIVE,
+         "frequency": POSITIVE, "seed": integer(0, 2**32-1), "limit": POSITIVE}),
+        "Nonempty region and invertible transform", "Move base vertices", "Connectivity preserved"),
+    "extrude": Operation("Extrude fully selected faces by a displacement vector", record(
+        {"target": ID, "offset": VECTOR}, REGION), "Nonempty complete faces and nonzero offset",
+        "Add displaced faces and walls", "Vertices added"),
+    "bevel": Operation("Bevel fully selected edges", record(
+        {"target": ID, "width": POSITIVE}, {**REGION, "segments": integer(1, 4)}),
+        "Eligible edges", "Add bevel faces", "Vertex count increases", space="world bounds, local width"),
+    "subdivide": Operation("Subdivide fully selected edges", record(
+        {"target": ID}, {**REGION, "cuts": integer(1, 3)}),
+        "Eligible edges", "Split edges and faces", "Vertex count increases"),
+    "bridge": Operation("Connect two disjoint, simple boundary cycles", record(
+        {"target": ID, "bounds": BOUNDS}), "Exactly two complete boundary cycles of equal size",
+        "Add bridge faces", "Face count increases"),
+    "weld": Operation("Merge selected vertices within a distance", record(
+        {"target": ID, "distance": POSITIVE}, REGION), "At least two vertices within the threshold",
+        "Weld vertices", "Vertex count decreases", space="world bounds, local distance"),
+    "join": Operation("Append source base mesh into the target coordinate system", record(
+        {"target": ID, "source": ID}), "Distinct undecorated base meshes", "Append geometry; keep source",
+        "Target gains source vertices"),
+    "boolean": Operation("Bake Blender Exact union, intersection or difference", record(
+        {"target": ID, "source": ID, "kind": enum("UNION", "INTERSECT", "DIFFERENCE")}),
+        "Distinct static closed oriented meshes, target without modifiers", "Replace target mesh; keep source",
+        "Nonempty valid mesh"),
+    "attach": Operation("Align a local axis to the nearest evaluated surface normal", record(
+        {"target": ID, "surface": ID, "point": VECTOR, "anchor": VECTOR, "up": VECTOR},
+        {"offset": number(), "max_distance": POSITIVE}),
+        "Distinct meshes and unparented target", "Set rotation and translate anchor onto surface",
+        "Evaluated hit, anchor aligned", space="world point and distance, local anchor and up"),
+    "surface_query": Operation("Measure a ray hit or nearest evaluated surface point", record(
+        {"target": ID, "point": VECTOR}, {"direction": VECTOR, "max_distance": POSITIVE}),
+        "Target with triangles", "Return position, normal and evaluated triangle index",
+        "Explicit hit or miss"),
+}
+
+OPTIMIZE = record({"operation_index": integer(0, MAX_BATCH - 1), "parameter": ID,
+                   "low": number(), "high": number(), "samples": integer(2, 5),
+                   "objectives": array(record({
+                       "metric": enum("triangles", "irregularity", "edge_strain", "aspect",
+                                      "displacement", "reference_pixels", "center_distance",
+                                      "extent_ratio", "bounds_clearance"),
+                       "weight": number(1e-6, 10_000)},
+                       {"objects": array(ID, 1, 2), "target": number(),
+                        "axes": array(integer(0, 2), 2, 2)}), 1, 6)})
+
+# Keep the provider schema compact and the registry authoritative at validation time.
+DECISION_SCHEMA = record({"action": enum("execute", "finish", "block"), "reason": {
+    "type": "string", "minLength": 1, "maxLength": 600}, "revision": integer(0, 100)}, {
+        "operations": array(record({"op": enum(*OPERATIONS), "params": {
+            "type": "object", "additionalProperties": True}}),
+                            1, MAX_BATCH),
+        "constraints": CONSTRAINTS, "optimize": OPTIMIZE,
+    })
+
+
+def catalog():
+    return {key: {"description": value.description, "parameters": value.parameters,
+                  "geometry": value.geometry, "preconditions": value.preconditions,
+                  "space": value.space, "effects": value.effects,
+                  "postconditions": value.postconditions,
+                  "limits": {"objects": MAX_OBJECTS, "triangles": MAX_TRIANGLES,
+                             "vertices": MAX_VERTICES, "edges_or_faces": MAX_ELEMENTS},
+                  "constraints": "System numeric and size limits; optional batch constraints",
+                  "failure": {"status": "rejected", "code": "string", "detail": "string",
+                              "operation_index": "integer or null"}}
+            for key, value in OPERATIONS.items()}
+
+
+def prompt_catalog():
+    return "\n".join(
+        f"{key}({', '.join(value.parameters['properties'])}): {value.description}. "
+        f"Required: {', '.join(value.parameters['required'])}. Space: {value.space}."
+        for key, value in OPERATIONS.items()
+    ) + (
+        "\nKinds: box/sphere/icosphere/cylinder/cone/plane; deform modes: "
+        "directional/normal/noise/smooth/taper/twist/bend. bounds=[[min xyz],[max xyz]]. "
+        "Optimization metrics include triangles, aspect, irregularity, reference_pixels, "
+        "displacement, edge_strain, center_distance, extent_ratio, and bounds_clearance."
+    )
+
+
+def validate(value, schema, path="$", *, depth=0):
+    if depth > 12:
+        raise ValueError(f"{path}: nesting limit exceeded")
+    kind = schema.get("type")
+    types = {"number": (int, float), "integer": (int,), "object": (dict,), "array": (list,),
+             "string": (str,), "boolean": (bool,)}
+    if type(value) not in types[kind]:
+        raise ValueError(f"{path}: expected {kind}")
+    if kind in ("integer", "number") and not (
+        schema["minimum"] <= value <= schema["maximum"] and math.isfinite(value)
+    ):
+        raise ValueError(f"{path}: outside allowed numeric range")
+    if kind == "string":
+        if "enum" in schema and value not in schema["enum"]:
+            raise ValueError(f"{path}: expected one of {schema['enum']}")
+        if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", 600):
+            raise ValueError(f"{path}: invalid string length")
+    if kind == "array":
+        if not schema["minItems"] <= len(value) <= schema["maxItems"]:
+            raise ValueError(f"{path}: invalid array length")
+        for i, item in enumerate(value):
+            validate(item, schema["items"], f"{path}[{i}]", depth=depth + 1)
+    if kind == "object" and "properties" in schema:
+        properties = schema["properties"]
+        if set(value) - properties.keys() or set(schema["required"]) - value.keys():
+            raise ValueError(f"{path}: missing or unexpected keys; expected {list(properties)}")
+        for key, item in value.items():
+            validate(item, properties[key], f"{path}.{key}", depth=depth + 1)
+
+
+def decision(raw, revision):
+    if len(raw) > 60_000:
+        raise ValueError("Proposal exceeds size limit")
+    try:
+        value = json.loads(raw, object_pairs_hook=unique_keys)
+    except RecursionError as exc:
+        raise ValueError("Proposal exceeds nesting limit") from exc
+    validate(value, DECISION_SCHEMA)
+    if value["revision"] != revision:
+        raise ValueError(f"Stale revision; expected {revision}")
+    if value["action"] != "execute":
+        if set(value) != {"action", "reason", "revision"}:
+            raise ValueError("Finish and block cannot include geometry operations")
+        return value
+    if not value.get("operations"):
+        raise ValueError("Execute requires operations")
+    for index, step in enumerate(value["operations"]):
+        params = step["params"]
+        validate(params, OPERATIONS[step["op"]].parameters, f"operations[{index}]")
+        if "bounds" in params and any(a > b for a, b in zip(*params["bounds"])):
+            raise ValueError("Region bounds must be ordered")
+    if "optimize" in value:
+        spec = value["optimize"]
+        if spec["operation_index"] >= len(value["operations"]) or spec["low"] >= spec["high"]:
+            raise ValueError("Invalid optimization range or operation index")
+        step = value["operations"][spec["operation_index"]]
+        key = spec["parameter"]
+        schema = OPERATIONS[step["op"]].parameters["properties"].get(key, {})
+        if key not in step["params"] or schema.get("type") != "number":
+            raise ValueError("Optimization needs one explicitly supplied numeric parameter")
+        validate(spec["low"], schema, key)
+        validate(spec["high"], schema, key)
+    return value
