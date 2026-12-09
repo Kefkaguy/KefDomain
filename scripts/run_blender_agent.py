@@ -75,8 +75,10 @@ async def molmo_observe(image, work, kind, goal):
     ):
         raise RuntimeError("Incomplete or mismatched Molmo observation.")
     caption = next(t["answer"] for t in data["tasks"] if t["name"] == "caption")
+    if isinstance(caption, dict):
+        caption = caption.get("text", caption)
     return {
-        "caption": str(caption.get("text", caption))[:650],
+        "caption": str(caption)[:650],
         "points": data["points"][:5],
         "resolution": data["resolution"],
         "note": "Estimated image-space observations, not calibrated 3D measurements.",
@@ -105,6 +107,7 @@ async def run(args):
         "reference_fidelity_verified": False, "collision_verified": False,
         "molmo_integrated": False, "spatial_feedback_requested": args.spatial_feedback,
         "mesh_measurement_integrated": False, "molmo_observations": 0,
+        "molmo_feedback_turns": 0,
     }
 
     def save():
@@ -184,8 +187,8 @@ async def run(args):
                             "assign material slots before assigning face indices. "
                             "Do not repeatedly move shared vertices via adjacent faces. "
                             f"\nMeasured scene: {json.dumps(compact_measurement(before, 4))[:1700]}"
-                            f"\nReference Molmo: {reference_evidence['caption'][:450]}"
-                            f"\nViewport Molmo: {json.dumps(viewport_evidence)[:650]}"
+                            f"\nReference Molmo: {json.dumps(reference_evidence)[:1000]}"
+                            f"\nViewport Molmo: {json.dumps(viewport_evidence)[:1000]}"
                         )
                     print(f"Step {index}: Qwen planning from live Blender image.", flush=True)
                     reasoning = owned_server(command, work / "llama.log", ROOT) if (
@@ -197,6 +200,8 @@ async def run(args):
                             system="You are a Blender modeling agent. Return only structured JSON.",
                             max_tokens=1800,
                         )
+                    if viewport_evidence is not None:
+                        report["molmo_feedback_turns"] += 1
                     write_json(work / "model_response.json", response)
                     try:
                         decision = validate_action(answer(response))
