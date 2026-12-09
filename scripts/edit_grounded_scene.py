@@ -100,6 +100,7 @@ def main():
     parser.add_argument("--blender", type=Path, required=True)
     parser.add_argument("--target", required=True, help="Exact target phrase from triad.")
     parser.add_argument("--goal", required=True)
+    parser.add_argument("--output", type=Path, help="Optional new experiment directory.")
     parser.add_argument("--expect-axis", choices=("x", "y", "z"))
     parser.add_argument("--expect-factor", type=float)
     args = parser.parse_args()
@@ -121,7 +122,11 @@ def main():
         parser.error("Expected Blender executable.")
     base = ROOT / "outputs" / "grounded_edits"
     base.mkdir(parents=True, exist_ok=True)
-    output = Path(tempfile.mkdtemp(prefix="run-", dir=base))
+    if args.output is None:
+        output = Path(tempfile.mkdtemp(prefix="run-", dir=base))
+    else:
+        output = args.output.resolve()
+        output.mkdir(parents=True, exist_ok=False)
     path = output / "grounded_edit_report.json"
     report = {
         "status": "planning", "triad": str(run), "source": str(source),
