@@ -1,9 +1,9 @@
 """Client for the upstream MCP for Blender server (not a Blender reimplementation)."""
 
 import base64
-import os
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from io import BytesIO
 
 PACKAGE = "mcp-for-blender==2.5.2"
 READ_TOOLS = {"get_scene_info", "get_addon_status", "look", "get_viewport_screenshot"}
@@ -13,7 +13,7 @@ CODE_TOOL = "execute_blender_code"
 def server_environment(port):
     if type(port) is not int or not 1024 <= port <= 65535:
         raise ValueError("Invalid Blender loopback port.")
-    return os.environ | {
+    return {
         "BLENDER_HOST": "127.0.0.1",
         "BLENDER_PORT": str(port),
         "BLENDER_MCP_SAFE_MODE": "1",
@@ -92,8 +92,6 @@ async def capture(session, tools, goal, destination):
     if len(image.data) > 12_000_000:
         raise ValueError("Viewport image exceeds limit.")
     raw = base64.b64decode(image.data, validate=True)
-    from io import BytesIO
-
     from PIL import Image
 
     with Image.open(BytesIO(raw)) as source:
