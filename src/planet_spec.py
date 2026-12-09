@@ -26,6 +26,7 @@ class PlanetSpec:
     palette: str = "green"
     lighting: str = "soft"
     terrain_style: str = "rolling"
+    ocean_coverage: float = 0.0
 
     def __post_init__(self):
         for key, choices in ART_CHOICES.items():
@@ -40,6 +41,7 @@ class PlanetSpec:
                 raise ValueError(f"{key} must be an integer in [{low}, {high}].")
         for key, low, high in (
             ("radius", 0.5, 20.0), ("relief", 0.0, 0.12), ("min_chord", 0.12, 0.8),
+            ("ocean_coverage", 0.0, 0.70),
         ):
             value = getattr(self, key)
             if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
@@ -63,8 +65,10 @@ def terrain_radius(direction, spec):
     return spec.radius * (1 + spec.relief * field)
 
 
-def scatter_directions(spec):
+def scatter_directions(spec, accept=None):
     """Uniform sphere candidates with deterministic bounded rejection."""
+    from src.planet_ocean import inland_direction
+
     rng = random.Random(spec.seed)
     points = []
     for _ in range(max(1000, spec.tree_count * 500)):
@@ -74,6 +78,10 @@ def scatter_directions(spec):
         azimuth = rng.uniform(0, math.tau)
         radial = math.sqrt(max(0, 1 - z * z))
         candidate = (radial * math.cos(azimuth), radial * math.sin(azimuth), z)
+        if spec.ocean_coverage and not inland_direction(candidate, spec):
+            continue
+        if accept is not None and not accept(candidate):
+            continue
         if spec.distribution == "groves":
             x, y, z = candidate
             phase = (spec.seed % 1000) * 0.03
