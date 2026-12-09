@@ -67,7 +67,7 @@ See [Blender MCP integration and live agent instructions](docs/blender-mcp-integ
 | Headless Blender | Verified | Mesh creation, rendering, geometric checks and GLB export |
 | Upstream Blender MCP bridge | Read-only smoke test verified | 11 tools discovered; default cube scene inspected; viewport image returned by look |
 | Qwen-driven live MCP modeling loop | Execution verified; reconstruction failed | 4/5 calls without exceptions, one final mesh, no trees; five-step limit reached |
-| Live Molmo and mathematical feedback | Implemented, runtime test pending | Generic topology/material measurement, before/after mesh deltas, sequential model swapping and improved viewport framing |
+| Live Molmo and mathematical feedback | Implemented, runtime test pending | Generic topology/material measurement, before/after mesh deltas, sequential model swapping and improved viewport framing; initial measurement rejected by safe mode, host-side SHA-256 fix pending runtime verification |
 | Procedural forest planet | Verified | Editable multi-view scene with 70 trees and saved spatial memory |
 | Molmo-to-Blender grounding | Verified on a fixture | Five distinct visible trees resolved to actual mesh IDs |
 | Multimodal Qwen planning | Verified | Local model analyzed actual renders and returned validated plans |
@@ -115,7 +115,7 @@ These are individual local experiments, not population-level benchmarks.
 | Crate bevel recovery | First retry accepted; 0.139 width, three segments; nine protected meshes unchanged; 84.199 s recorded stages |
 | Sequential crate body bevel | 0.08 width, 3 segments; 12 → 188 body triangles; lid retains 188 triangles; all nine protected meshes unchanged; 140.219 s recorded stages |
 | Reference pilot 001 | 7,920 / 12,640 / 6,920 triangles; 0/2 revisions accepted; reference unchanged; major ocean/continent mismatch |
-| Latest reported unit-test run | 162/162 passed in 0.52 s; Ruff all checks passed after B023 fixes |
+| Latest reported unit-test run | 166/166 passed in 0.67 s; Ruff all checks passed before the safe-mode compatibility fix; post-fix checks pending |
 
 A key research finding is that successful execution does not imply successful reasoning. The model initially misread the bench's orientation from a rear-facing render. Supplying multiple calibrated views and measured object axes corrected the error on that example. Likewise, neutral comparison contradicted earlier artistic selections. These findings motivate independent verification rather than reliance on model self-assessment.
 
