@@ -19,17 +19,19 @@ def sphere_fixture():
         midpoints = {}
         refined = []
 
-        def midpoint(a, b):
+        def midpoint(a, b, cache):
             key = tuple(sorted((a, b)))
-            if key not in midpoints:
-                midpoints[key] = len(vertices)
+            if key not in cache:
+                cache[key] = len(vertices)
                 vertices.append(unit(tuple(x + y for x, y in zip(
                     vertices[a], vertices[b], strict=True,
                 ))))
-            return midpoints[key]
+            return cache[key]
 
         for a, b, c in faces:
-            ab, bc, ca = midpoint(a, b), midpoint(b, c), midpoint(c, a)
+            ab = midpoint(a, b, midpoints)
+            bc = midpoint(b, c, midpoints)
+            ca = midpoint(c, a, midpoints)
             refined.extend([(a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca)])
         faces = refined
     return vertices, faces
