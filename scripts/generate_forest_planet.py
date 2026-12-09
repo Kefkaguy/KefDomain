@@ -15,6 +15,7 @@ from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.planet_ocean import angular_area, coast_mesh, signed_land
 from src.planet_spec import PlanetSpec, scatter_directions, terrain_radius
 
 
@@ -32,10 +33,24 @@ def make_planet(spec):
     bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=spec.subdivisions, radius=1.0)
     planet = bpy.context.object
     planet.name = "Planet_Terrain"
-    for vertex in planet.data.vertices:
-        direction = vertex.co.normalized()
-        vertex.co = direction * terrain_radius(direction, spec)
-    planet.data.update()
+    water = None
+    if spec.ocean_coverage:
+        positions, faces, water = coast_mesh(
+            [tuple(v.co) for v in planet.data.vertices],
+            [tuple(p.vertices) for p in planet.data.polygons],
+            spec,
+        )
+        original = planet.data
+        mesh = bpy.data.meshes.new("Land_and_ocean")
+        mesh.from_pydata(positions, [], faces)
+        mesh.update()
+        planet.data = mesh
+        bpy.data.meshes.remove(original)
+    else:
+        for vertex in planet.data.vertices:
+            direction = vertex.co.normalized()
+            vertex.co = direction * terrain_radius(direction, spec)
+        planet.data.update()
     for name, color in (
         ("Meadow", (0.15, 0.38, 0.075)),
         ("Moss", (0.075, 0.23, 0.045)),
@@ -45,7 +60,23 @@ def make_planet(spec):
     if spec.terrain_style == "alpine":
         planet.data.materials.append(material("Rock", (0.26, 0.27, 0.24)))
         planet.data.materials.append(material("Pale summit", (0.64, 0.67, 0.61)))
+    if water is not None:
+        ocean_index = len(planet.data.materials)
+        planet.data.materials.append(material("Ocean", (0.018, 0.13, 0.19)))
+        sand_index = len(planet.data.materials)
+        planet.data.materials.append(material("Sand", (0.64, 0.40, 0.16)))
     for face in planet.data.polygons:
+        if water is not None:
+            if water[face.index]:
+                face.material_index = ocean_index
+            else:
+                direction = face.center.normalized()
+                score = signed_land(direction, spec)
+                face.material_index = sand_index if score < 0.25 else (
+                    1 if score > 0.55 else 0
+                )
+            face.use_smooth = False
+            continue
         mean_radius = sum(planet.data.vertices[i].co.length for i in face.vertices)
         mean_radius /= len(face.vertices)
         face.material_index = 1 if mean_radius < spec.radius * 0.985 else (
@@ -67,6 +98,12 @@ def surface(planet, direction, spec):
     if not hit or normal.dot(direction) <= 0:
         raise RuntimeError("Terrain raycast did not hit an outward-facing surface.")
     return point, normal.normalized()
+
+
+def on_land(planet, coords, spec):
+    direction = Vector(coords).normalized()
+    hit, _, _, index = planet.ray_cast(direction * (2 * spec.radius), -direction)
+    return hit and planet.data.materials[planet.data.polygons[index].material_index].name != "Ocean"
 
 
 def scatter(planet, directions, spec):
@@ -143,6 +180,8 @@ def validate(planet, records, spec):
     for record in records:
         direction = Vector(record["direction"])
         point, normal = surface(planet, direction, spec)
+        if spec.ocean_coverage and not on_land(planet, direction, spec):
+            issues.append(f"Tree {record['tree_id']} anchor is on water.")
         trunk = bpy.data.objects[record["trunk"]]
         crown = bpy.data.objects[record["crown"]]
         axis = (trunk.matrix_world.to_3x3() @ Vector((0, 0, 1))).normalized()
@@ -166,7 +205,33 @@ def validate(planet, records, spec):
     for obj in meshes:
         obj.data.calc_loop_triangles()
         triangles += len(obj.data.loop_triangles)
+    water_faces = [
+        face for face in planet.data.polygons
+        if planet.data.materials[face.material_index].name == "Ocean"
+    ]
+    water_area = sum(
+        angular_area(*(tuple(planet.data.vertices[i].co) for i in face.vertices))
+        for face in water_faces
+    )
+    water_fraction = water_area / (4 * math.pi)
+    if spec.ocean_coverage:
+        if not water_faces or len(water_faces) == len(planet.data.polygons):
+            issues.append("Expected both land and ocean faces.")
+        if abs(water_fraction - spec.ocean_coverage) > 0.05:
+            issues.append("Measured angular ocean coverage differs from target by over 5 points.")
+        if any(
+            abs(planet.data.vertices[i].co.length - spec.radius) > tolerance
+            for face in water_faces for i in face.vertices
+        ):
+            issues.append("Ocean vertices are not at sea-level radius.")
+    elif water_faces:
+        issues.append("Unexpected ocean on dry planet.")
     return {
+        "ocean_coverage_target": spec.ocean_coverage,
+        "ocean_angular_coverage": water_fraction,
+        "ocean_faces": len(water_faces),
+        "land_faces": len(planet.data.polygons) - len(water_faces),
+        "tree_anchor_water_tested": bool(spec.ocean_coverage),
         "passed": not issues, "issues": issues, "tree_count": len(records),
         "mesh_objects": len(meshes), "triangles": triangles,
         "terrain_vertices": len(planet.data.vertices),
@@ -239,7 +304,6 @@ def main():
         raise RuntimeError("Run only in a separate background Blender process.")
     values = json.loads(args.spec.read_text(encoding="utf-8")) if args.spec else {}
     spec = PlanetSpec(**values)
-    directions = scatter_directions(spec)
     base = ROOT / "outputs" / "forest_planet"
     base.mkdir(parents=True, exist_ok=True)
     if args.output_dir:
@@ -250,6 +314,9 @@ def main():
     start = perf_counter()
     bpy.ops.wm.read_factory_settings(use_empty=True)
     planet = make_planet(spec)
+    directions = scatter_directions(
+        spec, accept=(lambda coords: on_land(planet, coords, spec)) if spec.ocean_coverage else None,
+    )
     records = scatter(planet, directions, spec)
     report = validate(planet, records, spec)
     report["spec"] = asdict(spec)
