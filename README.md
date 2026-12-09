@@ -59,7 +59,8 @@ Blender is authoritative for geometry it can measure. AI-generated captions, poi
 | Sequential revision integrity | Verified on crate fixture | Body bevel preserves previously beveled lid at 188 triangles and all nine protected fingerprints |
 | Multi-step color task planning | Implemented, runtime test pending | One goal decomposed into up to three grounded color edits with end-to-end geometry lock |
 | Unified tool agent | Pending | General-purpose dynamic tool selection and iterative re-perception |
-| Reference-driven planet workflow | Implemented, runtime test pending | Reference Molmo observations, Qwen initial plan, Blender generation, grounded render feedback, up to five counterbalanced corrections |
+| Reference-driven planet workflow | Integrated run verified; visual fidelity failed | Three valid scenes, 15 grounded tree points, zero of two revisions accepted; initial dry planet retained |
+| Coastal planet geometry | Implemented, runtime test pending | Seeded oceans and raised continents, shared coastline vertices, measured angular coverage, land-only tree anchors |
 | General topology editing and scientific benchmarking | Pending | Current generic engine is primitive-based |
 
 ### Experimental results
@@ -85,6 +86,7 @@ These are individual local experiments, not population-level benchmarks.
 | Crate preparation | Ten primitives, 217.609 s recorded stages; recognizable asset, basic aesthetics |
 | Crate bevel recovery | First retry accepted; 0.139 width, three segments; nine protected meshes unchanged; 84.199 s recorded stages |
 | Sequential crate body bevel | 0.08 width, 3 segments; 12 → 188 body triangles; lid retains 188 triangles; all nine protected meshes unchanged; 140.219 s recorded stages |
+| Reference pilot 001 | 7,920 / 12,640 / 6,920 triangles; 0/2 revisions accepted; reference unchanged; major ocean/continent mismatch |
 | Latest reported unit-test run | 142/142 passed in 0.58 s; one Ruff import-order diagnostic fixed; new reference tests and lint verification pending |
 
 A key research finding is that successful execution does not imply successful reasoning. The model initially misread the bench's orientation from a rear-facing render. Supplying multiple calibrated views and measured object axes corrected the error on that example. Likewise, neutral comparison contradicted earlier artistic selections. These findings motivate independent verification rather than reliance on model self-assessment.
@@ -109,8 +111,8 @@ The project remains Python-first, Blender-first, model-independent and evidence-
 | Original phase / release | Status and next deliverable |
 | --- | --- |
 | Phase 0 / v0.0.1 — feasibility | Most baseline checks verified; 4-bit/8 GB, provider configuration, exact model hashes and Blender MCP not yet verified |
-| Phase 1 — mathematics | Terrain and scatter operational; oceans, coastline-aware scatter, collision/contact, degenerate geometry/material checks and planet export/reimport remain |
-| Phase 2 / v0.1 — autonomous multi-model agent | **Current gate:** execute the reference-driven planet workflow; then close geometry and reproducibility gaps and run the five-scene pilot |
+| Phase 1 — mathematics | Terrain and scatter operational; oceans and coastline-aware scatter implemented pending runtime verification; collision/contact, degenerate geometry/material checks and planet export/reimport remain |
+| Phase 2 / v0.1 — autonomous multi-model agent | Reference loop executed; visual quality did not meet objective. **Current gate:** validate coastal geometry, then rerun same reference, close remaining geometry and reproducibility gaps and run five-scene pilot |
 | Phase 3 / v0.2 — spatial verification and memory | Multi-view grounding, bounded editing and persistent mesh revisions demonstrated on fixtures; reference-aware correction quality still unverified |
 | v0.3 — research infrastructure | Independent ground truth, reproducible datasets/configurations, metrics and failure accounting |
 | v0.4 — controlled benchmark | Five configurations, start with 25 pilot runs; scale to 450 only if justified; paired statistical comparisons and negative results |
@@ -163,9 +165,15 @@ $blender = "C:\Program Files\Blender Foundation\Blender 4.5\blender.exe"
 & $blender --background --factory-startup --python-exit-code 1 --python scripts/generate_forest_planet.py
 ```
 
+**Verify the new deterministic coastal geometry before model inference:**
+
+```powershell
+& $blender --background --factory-startup --python-exit-code 1 --python scripts/generate_forest_planet.py -- --spec configs/coastal_planet.json --output-dir outputs/forest_planet/coastal-001
+```
+
 **Reference-driven forest planet (current integration test):**
 
-Stop any existing llama-server. Use a local PNG/JPEG you have permission to use showing a low-poly forest planet, initially without required oceans or complex buildings. The first runner supports the current terrain/tree/style presets and accepts up to five refinement attempts.
+Stop any existing llama-server. Use a local PNG/JPEG you have permission to use showing a low-poly forest planet, without complex buildings. The runner now exposes procedural ocean coverage as well as terrain/tree/style presets and accepts up to five refinement attempts. Coastal geometry integration is still awaiting local testing.
 
 ```powershell
 $env:HF_HOME = "$HOME\AIModels\huggingface"
@@ -175,7 +183,7 @@ $reference = Read-Host "Full path to reference image"
 .\.venv\Scripts\python.exe scripts/run_reference_planet.py --reference "$reference" --goal "Recreate the visible low-poly forest planet as editable geometry. Match visible forest density, terrain, silhouette and palette." --output outputs/reference_planets/pilot-001 --blender "$blender" --server-exe "$llama" --server-model "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M" --iterations 2 --triangle-budget 15000 --trust-remote-code
 ```
 
-This new integration path is not yet runtime-verified. It saves the normalized reference, raw observations, initial scene, candidate scenes, comparison responses and selected scene path in reference_workflow_report.json. It does not prove reference fidelity or collision clearance. Retaining the initial scene is permitted when both-order review does not favor a candidate. An existing generator render is only a smoke-test reference, not independent benchmark evidence.
+The original reference integration completed on pilot-001, with poor resemblance and no accepted correction. The extended coastal geometry path is not yet runtime-verified. It saves the normalized reference, raw observations, initial scene, candidate scenes, comparison responses and selected scene path in reference_workflow_report.json. It does not prove reference fidelity or collision clearance. Retaining the initial scene is permitted when both-order review does not favor a candidate. An existing generator render is only a smoke-test reference, not independent benchmark evidence.
 
 **Create a generic scene (local reasoning server required):**
 
@@ -239,6 +247,7 @@ KefDomain/
 - [Verified bevel and automatic tool routing](docs/automatic-tool-routing.md)
 - [Sequential revision and color workflow](docs/sequential-color-workflow.md)
 - [Master-plan roadmap and release gates](docs/master-plan-roadmap.md)
+- [Reference pilot 001 and coastal geometry](docs/reference-pilot-coastal-geometry.md)
 
 ## Research principles
 
