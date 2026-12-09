@@ -4,7 +4,7 @@
 
 KefDomain investigates whether a reasoning model, specialized visual perception, and a deterministic 3D engine can cooperate to construct editable scenes, inspect their geometry, and correct their own mistakes. The long-term objective is a general-purpose, model-independent spatial agent, rather than a collection of asset-specific generators.
 
-**Status:** Research prototype / pre-alpha. The Qwen–Blender modeling loop is working locally. Molmo–Blender grounding has been demonstrated separately; a staged three-component inspection pipeline is implemented and awaiting its first end-to-end run.
+**Status:** Research prototype / pre-alpha. The Qwen–Blender modeling loop is working locally. A staged Molmo → Blender → Qwen inspection has now completed end to end, with two of three targets grounded and the third explicitly unresolved.
 
 ## Architecture
 
@@ -22,7 +22,7 @@ flowchart TD
     R --> K
 ```
 
-The diagram shows the intended combined architecture. The Qwen–Blender loop and Molmo–Blender grounding have been exercised independently; the new Molmo → Blender → Qwen inspection path has not yet been verified end to end. Reference-image reconstruction and autonomous cross-model editing remain research goals.
+The diagram shows the intended combined architecture. The Qwen–Blender modeling loop and the staged Molmo → Blender → Qwen inspection path have both completed local experiments. The complete cross-model modeling loop remains pending. Reference-image reconstruction and autonomous cross-model editing remain research goals.
 
 | Component | Responsibility |
 | --- | --- |
@@ -49,7 +49,7 @@ Blender is authoritative for geometry it can measure. AI-generated captions, poi
 | Generic object construction | Verified | Qwen designed a six-object bench without an asset-specific template |
 | Saved-scene editing | Verified | Existing bench objects resized and repositioned; source artifacts preserved |
 | Multi-view spatial inspection | Verified | Qwen correctly identified seating-facing view and backrest tilt from measured axes |
-| Three-component inspection | Implemented, integration test pending | Molmo pixels → Blender ray hits → Qwen interpretation |
+| Three-component inspection | Verified on one fixture | Two correct target IDs, one unresolved target, source preserved |
 | Automatic model switching and unified tool agent | Pending | Current triad requires a manual model-server handoff |
 | Reference-driven reconstruction | Pending | No external-image reconstruction demonstrated |
 | General topology editing and scientific benchmarking | Pending | Current generic engine is primitive-based |
@@ -70,6 +70,7 @@ These are individual local experiments, not population-level benchmarks.
 | Generic construction | Six independently specified box primitives formed a recognizable bench |
 | Generic editing | Leg height reduced from 4.35 to 2.10 scene units; seat top lowered from 4.65 to 2.40; original files preserved |
 | Multi-view review | Correctly selected positive-Y view and interpreted backrest axis [0, -0.1736, 0.9848] as backward tilt |
+| First triad inspection | 2/3 targets localized to expected IDs, 2/2 returned pixels grounded, unresolved leg retained; Qwen interpretation completed |
 | Latest reported unit-test run | 85/85 passed in 0.40 s; two Ruff findings subsequently fixed in Git, recheck pending |
 
 A key research finding is that successful execution does not imply successful reasoning. The model initially misread the bench's orientation from a rear-facing render. Supplying multiple calibrated views and measured object axes corrected the error on that example. Likewise, neutral comparison contradicted earlier artistic selections. These findings motivate independent verification rather than reliance on model self-assessment.
@@ -90,7 +91,7 @@ Full collision detection, structural stability, general manifold/topology valida
 
 | Phase | Deliverables |
 | --- | --- |
-| 1. Integrated perception | Execute the staged triad on the calibrated bench views; verify target-specific hit IDs against known objects; retain misses and raw responses |
+| 1. Integrated perception | Initial triad complete; improve missed-target recovery, add multi-view localization and independent semantic checks |
 | 2. Unified orchestration | Automatically manage model lifecycles and GPU memory, expose reusable inspect/render/ground/edit tools, maintain traceable scene state, and support bounded recovery and retries |
 | 3. General modeling | Add validated bevel, extrusion, subdivision, booleans, topology operations, object relationships, transforms and collision checks; consider Blender MCP as an optional backend |
 | 4. Reference-image workflow | Accept external reference images, localize features with Molmo, infer a scene plan with Qwen, build editable geometry, and compare calibrated renders to references |
@@ -98,7 +99,7 @@ Full collision detection, structural stability, general manifold/topology valida
 | 6. Scientific evaluation | Establish fixed datasets, independent ground truth, repeated trials, latency/VRAM tracking, baselines and ablation studies; evaluate fidelity, geometric validity, task completion and failure modes |
 | 7. Usability and distribution | Consolidate CLI/tool interface, dependency locking, documentation, portable setup, licensing and release criteria |
 
-The forest planet and bench are experimental fixtures, not the final product. The next immediate gate is the three-component inspection test, followed by a grounded edit loop that demonstrates whether the perception model actually improves modeling results.
+The forest planet and bench are experimental fixtures, not the final product. The next immediate gate is a grounded edit loop that uses Molmo/Blender evidence to constrain Qwen's object-level operations. Later controlled comparisons must establish whether the perception model improves results.
 
 ### Research hypothesis
 
@@ -154,7 +155,7 @@ $scene = "outputs/generic_scenes/REPLACE_WITH_RUN_ID/scene"
 .\.venv\Scripts\python.exe scripts/inspect_generic_scene.py --run "$scene" --blender "$blender" --goal "Inspect object orientation and select the best view."
 ```
 
-**Run the first triad integration experiment (pending verification):**
+**Run the staged triad integration experiment (verified on one bench fixture):**
 
 Use the directory produced by the inspection script. Stop llama-server before perception to free VRAM. Set the model cache path to the existing cache. Choose target descriptions appropriate for the selected scene and view.
 
@@ -195,6 +196,7 @@ KefDomain/
 - [Generic modeling](docs/generic-scene-baseline.md)
 - [Saved-scene editing](docs/generic-edit-baseline.md)
 - [Multi-view spatial inspection](docs/generic-spatial-inspection.md)
+- [First three-component inspection](docs/triad-inspection-baseline.md)
 
 ## Research principles
 
