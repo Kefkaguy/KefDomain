@@ -66,15 +66,20 @@ def scatter(planet, directions, spec):
         material("Pine dark", (0.025, 0.14, 0.045)),
         material("Pine light", (0.065, 0.28, 0.075)),
     ]
+    autumn = material("Autumn amber", (0.70, 0.22, 0.035)) if spec.palette == "autumn" else None
     records = []
     for index, coords in enumerate(directions):
         direction = Vector(coords).normalized()
         point, normal = surface(planet, direction, spec)
         rotation = normal.to_track_quat("Z", "Y").to_euler()
         height = spec.radius * (0.18 + 0.045 * (0.5 + 0.5 * math.sin(index * 2.4)))
+        variant = "classic"
+        if spec.tree_style == "varied":
+            variant = ("spire", "broad", "round")[index % 3]
+            height *= (1.12, 0.80, 0.92)[index % 3]
         embed = 0.012 * spec.radius
         root = point - normal * embed
-        trunk_height = height * 0.52
+        trunk_height = height * (0.66 if spec.tree_style == "varied" else 0.52)
         bpy.ops.mesh.primitive_cylinder_add(
             vertices=8, radius=height * 0.075, depth=trunk_height,
             location=root + normal * trunk_height / 2, rotation=rotation,
@@ -82,20 +87,30 @@ def scatter(planet, directions, spec):
         trunk = bpy.context.object
         trunk.name = f"Tree_{index:03d}_Trunk"
         trunk.data.materials.append(bark)
-        crown_height = height * 0.78
-        crown_base = height * 0.30
-        bpy.ops.mesh.primitive_cone_add(
-            vertices=7, radius1=height * 0.30, radius2=0, depth=crown_height,
-            location=root + normal * (crown_base + crown_height / 2), rotation=rotation,
-        )
-        crown = bpy.context.object
+        crown_height = height * (0.88 if variant == "spire" else 0.78)
+        crown_base = height * (0.45 if spec.tree_style == "varied" else 0.30)
+        center = root + normal * (crown_base + crown_height / 2)
+        if variant == "round":
+            bpy.ops.mesh.primitive_ico_sphere_add(
+                subdivisions=2, radius=1, location=center, rotation=rotation,
+            )
+            crown = bpy.context.object
+            crown.scale = (height * 0.33, height * 0.33, crown_height / 2)
+        else:
+            width = {"classic": 0.30, "spire": 0.22, "broad": 0.38}[variant]
+            bpy.ops.mesh.primitive_cone_add(
+                vertices=7, radius1=height * width, radius2=0, depth=crown_height,
+                location=center, rotation=rotation,
+            )
+            crown = bpy.context.object
         crown.name = f"Tree_{index:03d}_Crown"
-        crown.data.materials.append(foliage[index % 2])
+        accent = autumn is not None and index % 19 == 0
+        crown.data.materials.append(autumn if accent else foliage[index % 2])
         records.append({
             "tree_id": index, "direction": list(direction),
             "anchor": list(point), "surface_normal": list(normal),
             "trunk": trunk.name, "crown": crown.name, "trunk_height": trunk_height,
-            "embed": embed,
+            "embed": embed, "variant": variant, "autumn_accent": accent,
         })
     return records
 
@@ -171,14 +186,28 @@ def setup_render(spec):
         0.035, 0.055, 0.09, 1.0,
     )
     world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.35
-    for name, location, power, size in (
+    lights = (
         ("Key", (3, -4, 5), 800, 4),
         ("Fill", (-4, -1, 2), 250, 5),
         ("Rim", (1, 4, 3), 550, 3),
-    ):
+    )
+    if spec.lighting == "cinematic":
+        lights = (
+            ("Key", (-2, -5, 3), 1250, 1.8),
+            ("Fill", (4, -2, 0.5), 220, 5),
+            ("Rim", (-3, 4, 2), 1500, 2),
+        )
+        world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.22
+    for name, location, power, size in lights:
         data = bpy.data.lights.new(name, type="AREA")
         data.energy = power * spec.radius**2
         data.size = size * spec.radius
+        if spec.lighting == "cinematic":
+            data.color = {
+                "Key": (1.0, 0.77, 0.51),
+                "Fill": (0.46, 0.65, 1.0),
+                "Rim": (0.83, 0.94, 1.0),
+            }[name]
         obj = bpy.data.objects.new(name, data)
         scene.collection.objects.link(obj)
         obj.location = Vector(location) * spec.radius
@@ -195,6 +224,7 @@ def setup_render(spec):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--spec", type=Path)
+    parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
     if not bpy.app.background:
         raise RuntimeError("Run only in a separate background Blender process.")
@@ -203,7 +233,11 @@ def main():
     directions = scatter_directions(spec)
     base = ROOT / "outputs" / "forest_planet"
     base.mkdir(parents=True, exist_ok=True)
-    output = Path(tempfile.mkdtemp(prefix="run-", dir=base))
+    if args.output_dir:
+        output = args.output_dir.resolve()
+        output.mkdir(parents=True, exist_ok=False)
+    else:
+        output = Path(tempfile.mkdtemp(prefix="run-", dir=base))
     start = perf_counter()
     bpy.ops.wm.read_factory_settings(use_empty=True)
     planet = make_planet(spec)
@@ -211,6 +245,8 @@ def main():
     report = validate(planet, records, spec)
     report["spec"] = asdict(spec)
     report["blender"] = bpy.app.version_string
+    report["tree_variants"] = dict(Counter(r["variant"] for r in records))
+    report["autumn_tree_count"] = sum(r["autumn_accent"] for r in records)
     report_path = output / "report.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     if not report["passed"]:
