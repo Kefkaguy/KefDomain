@@ -5,8 +5,13 @@ Transformers SAM3 support), KEFDOMAIN_MOGE_PYTHON and KEFDOMAIN_MOGE_SEED=0.
 Use --mode python --spatial-feedback --trust-remote-code with a managed local
 llama-server. Existing non-SAM runs are unchanged.
 
-Sequence: MoGe -> Qwen inventory -> stop Qwen -> SAM3 -> stop SAM3 -> Qwen
-modeling. The SAM3 checkpoint defaults to facebook/sam3 and may require model
+Sequence: MoGe -> Molmo3 semantic inventory -> SAM3 -> Qwen modeling.
+Each perception worker exits before the next GPU model loads. Molmo provides
+object concept names and visible shape descriptions; SAM locates instances.
+Molmo uses the existing pinned, cached checkpoint in the project Python
+by default (optional KEFDOMAIN_MOLMO_PYTHON overrides the executable).
+It does not estimate depth or normals in this mode. Invalid inventories are
+retried once then rejected, with raw responses under molmo/. No Qwen fallback. The SAM3 checkpoint defaults to facebook/sam3 and may require model
 access approval and Hugging Face authentication. No token belongs in Git.
 SAM3 uses the exact RGB image stored with the MoGe map. The graph and masks
 are saved under sam/; scripts receive geometry, objects and scene_graph.
