@@ -30,7 +30,7 @@ def check_candidate(before, after, retired):
     return {"status": "accepted", "changes": changes}
 
 
-def execute_python(tx, code, work, maps=None):
+def execute_python(tx, code, work, maps=None, *, objects_path=None):
     """Run approved code on a copied checkpoint, then use the trusted inspection worker."""
     if tx.maximum - tx.started < 2 or not tx.time_left():
         return failure("budget", "Python execution and verification require two worker calls")
@@ -46,10 +46,16 @@ def execute_python(tx, code, work, maps=None):
     map_copy = directory / "geometry.npz"
     if maps is not None:
         shutil.copyfile(maps, map_copy)
+    object_copy = directory / "objects"
+    if objects_path is not None:
+        object_copy.mkdir()
+        for name in ("scene_graph.json", "object_masks.npz"):
+            shutil.copyfile(Path(objects_path) / name, object_copy / name)
     command = [str(tx.blender), "--background", "--factory-startup", "--disable-autoexec",
                str(source), "--python-exit-code", "19", "--python",
                str(ROOT / "scripts/python_worker.py"), "--", str(script), str(candidate),
-               str(map_copy) if maps is not None else ""]
+               str(map_copy) if maps is not None else "",
+               str(object_copy) if objects_path is not None else ""]
     try:
         with (directory / "python.log").open("wb") as log:
             process = subprocess.run(command, cwd=directory, stdout=log, stderr=subprocess.STDOUT,
