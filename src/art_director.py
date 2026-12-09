@@ -19,7 +19,9 @@ ART_SCHEMA = {
 }
 
 
-def validate_art_plan(current: PlanetSpec, raw: str) -> tuple[PlanetSpec, str]:
+def validate_art_plan(
+    current: PlanetSpec, raw: str, *, require_change: bool = True,
+) -> tuple[PlanetSpec, str]:
     def unique_keys(pairs):
         result = {}
         for key, value in pairs:
@@ -37,7 +39,7 @@ def validate_art_plan(current: PlanetSpec, raw: str) -> tuple[PlanetSpec, str]:
     proposed = PlanetSpec(**(asdict(current) | value))
     if not 20 <= proposed.tree_count <= 150:
         raise ValueError("Artistic revision tree count must be 20 to 150.")
-    if proposed == current:
+    if require_change and proposed == current:
         raise ValueError("No change proposed for the revision experiment.")
     scatter_directions(proposed)
     return proposed, reason.strip()
