@@ -47,8 +47,10 @@ def configure_mesh(obj, spec, previous=None):
             for vertex in obj.data.vertices:
                 vertex.co[axis] = (vertex.co[axis] - (low + high) / 2) * size / (high - low)
         obj.data.update()
-    obj.location = spec["location"]
-    obj.rotation_euler = [math.radians(v) for v in spec["rotation_deg"]]
+    if previous is None or spec["location"] != previous["location"]:
+        obj.location = spec["location"]
+    if previous is None or spec["rotation_deg"] != previous["rotation_deg"]:
+        obj.rotation_euler = [math.radians(v) for v in spec["rotation_deg"]]
     if previous is None or spec["color"] != previous["color"]:
         obj.data.materials.clear()
         mat = bpy.data.materials.new(spec["id"] + "_material")
@@ -58,6 +60,18 @@ def configure_mesh(obj, spec, previous=None):
         shader.inputs["Base Color"].default_value = mat.diffuse_color
         shader.inputs["Roughness"].default_value = 0.7
         obj.data.materials.append(mat)
+
+
+def measured_base_color(obj):
+    if len(obj.data.materials) != 1:
+        return None
+    material = obj.data.materials[0]
+    if material is None or not material.use_nodes or material.node_tree is None:
+        return None
+    shader = material.node_tree.nodes.get("Principled BSDF")
+    if shader is None or shader.inputs["Base Color"].is_linked:
+        return None
+    return list(shader.inputs["Base Color"].default_value)[:3]
 
 
 def inspect(obj, spec):
@@ -83,6 +97,7 @@ def inspect(obj, spec):
         "world_matrix": [list(row) for row in obj.matrix_world],
         "triangles": len(obj.data.loop_triangles), "issues": issues,
         "vertices": len(obj.data.vertices), "faces": len(obj.data.polygons),
+        "base_color": measured_base_color(obj),
         "mesh_fingerprint": mesh_fingerprint(obj),
         "connectivity_fingerprint": connectivity_fingerprint(obj),
     }
