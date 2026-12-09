@@ -4,6 +4,8 @@ import math
 import random
 from dataclasses import dataclass
 
+from src.planet_ocean import inland_direction
+
 ART_CHOICES = {
     "distribution": ("uniform", "groves"),
     "tree_style": ("classic", "varied"),
@@ -67,8 +69,6 @@ def terrain_radius(direction, spec):
 
 def scatter_directions(spec, accept=None):
     """Uniform sphere candidates with deterministic bounded rejection."""
-    from src.planet_ocean import inland_direction
-
     rng = random.Random(spec.seed)
     points = []
     for _ in range(max(1000, spec.tree_count * 500)):
