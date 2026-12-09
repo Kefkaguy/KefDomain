@@ -110,7 +110,10 @@ def main():
     run = args.run.resolve(strict=True)
     source, original, image, facts, grounded, interpretation, hashes = load_evidence(run)
     plan = validate_scene(json.dumps(original["plan"]))
-    authorized = authorize_target(plan, grounded["tasks"], interpretation, args.target)
+    try:
+        authorized = authorize_target(plan, grounded["tasks"], interpretation, args.target)
+    except ValueError as exc:
+        parser.error(str(exc))
     # The target gate runs before contacting Qwen or launching Blender.
     print(f"Grounded target: {args.target} -> {authorized['id']}", flush=True)
     blender = args.blender.resolve(strict=True)
