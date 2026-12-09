@@ -28,9 +28,8 @@ def perceive(args):
     # Load GPU libraries only in the perception process.
     import torch
     from PIL import Image
-    from transformers import AutoModelForImageTextToText, AutoProcessor
-
     from review_forest_planet import MODEL, REVISION
+    from transformers import AutoModelForImageTextToText, AutoProcessor
 
     if not args.trust_remote_code:
         raise ValueError("Review the pinned model code and explicitly allow it.")
