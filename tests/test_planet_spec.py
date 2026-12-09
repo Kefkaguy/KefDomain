@@ -42,3 +42,12 @@ def test_empty_scatter():
 def test_infeasible_scatter():
     with pytest.raises(ValueError, match="Cannot place"):
         scatter_directions(PlanetSpec(tree_count=300, min_chord=0.8))
+
+
+def test_alpine_relief_is_bounded_and_distinct():
+    spec = PlanetSpec(terrain_style="alpine", relief=0.12)
+    rolling = PlanetSpec(relief=0.12)
+    directions = scatter_directions(spec)
+    values = [terrain_radius(p, spec) for p in directions]
+    assert all(spec.radius * 0.88 <= v <= spec.radius * 1.12 for v in values)
+    assert values != [terrain_radius(p, rolling) for p in directions]
