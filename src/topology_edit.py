@@ -2,9 +2,15 @@
 
 import json
 import math
+from decimal import Decimal
 
 from src.grounded_edit import verify_candidate
 from src.scene_plan import unique_keys
+
+
+def bevel_width_limit(spec):
+    """Avoid false boundary rejection from binary multiplication (0.7 * 0.2)."""
+    return float(Decimal(str(min(spec["dimensions"]))) * Decimal("0.2"))
 
 
 def bevel_schema(spec):
@@ -14,7 +20,7 @@ def bevel_schema(spec):
             "operation": {"type": "string", "enum": ["bevel_edges"]},
             "object_id": {"type": "string", "enum": [spec["id"]]},
             "width": {"type": "number", "minimum": 0.001,
-                      "maximum": min(spec["dimensions"]) * 0.2},
+                      "maximum": bevel_width_limit(spec)},
             "segments": {"type": "integer", "minimum": 1, "maximum": 6},
             "reason": {"type": "string", "minLength": 1, "maxLength": 600},
         },
@@ -36,9 +42,12 @@ def validate_bevel(raw, spec):
     width = value["width"]
     if (
         type(width) not in (int, float) or not math.isfinite(width)
-        or not 0.001 <= width <= min(spec["dimensions"]) * 0.2
+        or not 0.001 <= width <= bevel_width_limit(spec)
     ):
-        raise ValueError("Bevel width outside bounded local-space range.")
+        raise ValueError(
+            f"Bevel width outside bounded local-space range: got {width!r}; "
+            f"expected 0.001 through {bevel_width_limit(spec):.12g} inclusive."
+        )
     segments = value["segments"]
     if type(segments) is not int or not 1 <= segments <= 6:
         raise ValueError("Invalid segment count.")
