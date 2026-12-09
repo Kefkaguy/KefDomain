@@ -107,10 +107,11 @@ def main():
     try:
         prompt = (
             "Inspect the actual attached render and make ONE artistic revision. "
-            "Return JSON only with all six editable settings and a short image-specific reason. "
+            "Return JSON only with all seven editable settings and a short image-specific reason. "
             "distribution: uniform or groves (clustered); tree_style: classic or varied "
             "(spire, broad, round trees and longer trunks); palette: green or autumn "
             "(sparse amber trees); lighting: soft or cinematic (warm key, cool fill, strong rim). "
+            "terrain_style: rolling or alpine (sharper ridges and elevation-based rock). "
             "tree_count: integer 20 to 150; relief: 0 to 0.12, fraction of radius. "
             "Keep parameters unchanged when they do not need adjustment. "
             "At least one parameter must change. No code, extra keys, or unsupported features. "
