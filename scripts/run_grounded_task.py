@@ -50,6 +50,7 @@ def main():
     parser.add_argument("--server-exe", default="llama-server")
     parser.add_argument("--server-model", required=True, help="Existing llama.cpp -hf model spec.")
     parser.add_argument("--trust-remote-code", action="store_true")
+    parser.add_argument("--operation", choices=("primitive", "bevel"), default="primitive")
     parser.add_argument("--expect-axis", choices=("x", "y", "z"))
     parser.add_argument("--expect-factor", type=float)
     args = parser.parse_args()
@@ -59,6 +60,8 @@ def main():
         parser.error("Supply both resize expectation options or neither.")
     if not 1 <= len(args.target.strip()) <= 120 or not 1 <= len(args.goal.strip()) <= 1000:
         parser.error("Invalid target or goal length.")
+    if args.operation == "bevel" and args.expect_axis is not None:
+        parser.error("Resize expectations cannot be combined with bevel.")
     exe = shutil.which(args.server_exe)
     if exe is None:
         parser.error("llama-server not found; provide --server-exe.")
@@ -76,7 +79,8 @@ def main():
     command = server_command(exe, args.server_model)
     report = {
         "status": "starting", "inspection": str(inspection), "target": args.target,
-        "goal": args.goal, "server_command": command, "stage_seconds": {},
+        "goal": args.goal, "operation": args.operation,
+        "server_command": command, "stage_seconds": {},
         "triad": str(triad), "edit": str(edit), "server_managed": False,
         "semantic_accuracy_verified": False,
     }
@@ -131,7 +135,8 @@ def main():
                 stage(
                     "editing", "edit_grounded_scene.py",
                     ["--run", str(triad), "--blender", str(blender),
-                     "--target", args.target, "--goal", args.goal, "--output", str(edit), *extra],
+                     "--target", args.target, "--goal", args.goal, "--output", str(edit),
+                     "--operation", args.operation, *extra],
                     output, report, timeout=1500,
                 )
                 result = read_json(edit / "grounded_edit_report.json")
