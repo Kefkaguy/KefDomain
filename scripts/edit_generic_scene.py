@@ -18,7 +18,7 @@ from src.scene_plan import validate_scene
 SYSTEM = (
     "You are an editable 3D scene modeling agent. Use the image for artistic judgment "
     "and Blender's measured geometry for spatial facts. All coordinates use Z up; "
-    "the camera views from (4,-6,3), so negative Y is the visible front. "
+    "the original studio camera views from (4,-6,3). Camera direction is not semantic front. "
     "Dimensions are full local extents before rotation, not scale factors. "
     "Object origins are centered in the local bounding box. Euler angles are degrees. "
     "Colors are linear RGB 0 to 1. Allowed primitives: box, sphere, cylinder, cone."
