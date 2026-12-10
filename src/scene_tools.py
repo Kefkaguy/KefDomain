@@ -12,6 +12,12 @@ class SpatialTools:
             "list_objects": {}, "inspect_object": {"object_id": "string"},
             "probe": {"object_id": "string", "point": "XYZ", "tolerance": "positive number"},
             "surface": {"object_id": "string", "point": "XYZ"},
+            "signed_probe": {"object_id": "string", "point": "XYZ", "tolerance": "positive number"},
+            "topology": {"object_id": "string", "crease": "degrees", "limit": "integer 1..128"},
+            "shape_fit": {"object_id": "string", "samples": "integer 32..1024"},
+            "section_graph": {"object_id": "string", "axis": "XYZ direction", "slices": "integer 2..64"},
+            "contact": {"object_id": "string", "other_id": "string", "pair_budget": "integer",
+                        "tolerance": "positive number"},
             "complexity": {"object_id": "string", "offset": "integer", "limit": "integer"},
             "relationships": {"object_id": "string", "limit": "integer"},
             "stats": {}, "sleep": {"object_id": "string"},
@@ -33,6 +39,21 @@ class SpatialTools:
             return self.world.query(args["object_id"], args["point"],
                                     tolerance=args.get("tolerance", 0.01),
                                     signed=args.get("signed", False))
+        if name == "signed_probe":
+            return self.world.signed_probe(args["object_id"], args["point"],
+                                           tolerance=args.get("tolerance", .01))
+        if name == "topology":
+            return self.world.topology(args["object_id"], crease=args.get("crease", 30.),
+                                       limit=args.get("limit", 32))
+        if name == "shape_fit":
+            return self.world.shape_fit(args["object_id"], samples=args.get("samples", 256))
+        if name == "section_graph":
+            return self.world.section_graph(args["object_id"], axis=args.get("axis", (0, 0, 1)),
+                                            slices=args.get("slices", 16))
+        if name == "contact":
+            return self.world.contact(args["object_id"], args["other_id"],
+                                      pair_budget=args.get("pair_budget", 100000),
+                                      tolerance=args.get("tolerance", 1e-6))
         if name == "vdb_probe":
             return self.world.vdb_probe(args["object_id"], args["point"], voxel=args.get("voxel", .05))
         if name == "scan":

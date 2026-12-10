@@ -56,6 +56,14 @@ CONSTRAINTS = record({}, {
 })
 
 
+FIELD_NODE = record({"kind": enum("sphere", "box", "torus", "capsule", "cylinder",
+                                  "mesh", "union", "intersection", "difference", "offset")}, {
+    "center": VECTOR, "half_extents": array(POSITIVE, 3, 3), "radius": POSITIVE,
+    "tube": POSITIVE, "a": VECTOR, "b": VECTOR, "source": ID,
+    "left": integer(0, 31), "right": integer(0, 31), "amount": number(),
+})
+
+
 @dataclass(frozen=True)
 class Operation:
     description: str
@@ -77,6 +85,12 @@ OPERATIONS = {
          "faces": array(array(integer(0, 127), 3, 32), 1, 128)}, TRANSFORM),
         "Unused id; indices in range; simple face loops", "Add one object", "Valid mesh",
         space="object-local vertices, world transform", geometry="indexed polygons"),
+    "implicit_mesh": Operation("Extract a complete editable mesh from a bounded implicit field graph",
+        record({"id": ID, "nodes": array(FIELD_NODE, 1, 32)}, {"depth": integer(2, 7)}),
+        "Unused id; nodes reference earlier nodes; mesh sources must have known sign",
+        "Add one triangulated zero-set surface, preserve all sources",
+        "Nonempty consistently oriented closed-edge mesh",
+        space="world XYZ; mesh sources evaluated in world coordinates", geometry="implicit fields"),
     "duplicate": Operation("Make an independent object and mesh copy", record(
         {"target": ID, "id": ID}, TRANSFORM), "Existing target and unused id",
         "Add independent object", "Source preserved"),
@@ -186,6 +200,10 @@ def prompt_catalog():
         rows.append(f"{key}({fields}): {value.description}. Space: {value.space}.")
     return ("Required parameters have no '?'; omit optional '?' parameters unless needed. "
             "Never guess a parameter range.\n" + "\n".join(rows) + (
+        "\nimplicit_mesh nodes: sphere(center,radius), box(center,half_extents), torus(center,radius,tube), "
+        "capsule/cylinder(a,b,radius), mesh(source native ID), union/intersection/difference(left,right), "
+        "offset(left,amount). Indices are zero-based earlier nodes, final node is result; depth 2..7 (default 4). "
+        "All source mesh operands remain unchanged; output is resolution-limited triangulated geometry. "
         "\ncreate.segments controls sphere/cylinder/cone resolution (integer 8..64, default 16); "
         "omit segments for box, plane and icosphere; icosphere uses fixed subdivisions=2. "
         "deform noise is seeded wave displacement along direction (default +Z), not radial noise. "
@@ -247,6 +265,10 @@ def decision(raw, revision):
     for index, step in enumerate(value["operations"]):
         params = step["params"]
         validate(params, OPERATIONS[step["op"]].parameters, f"operations[{index}]")
+        if step["op"] == "implicit_mesh":
+            from src.implicit_geometry import validate_nodes
+
+            validate_nodes(params["nodes"])
         if "bounds" in params and any(a > b for a, b in zip(*params["bounds"])):
             raise ValueError("Region bounds must be ordered")
     if "optimize" in value:

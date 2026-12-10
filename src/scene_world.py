@@ -59,6 +59,8 @@ class SceneWorld:
         self.db.commit()
         self.meshes, self.cells = OrderedDict(), OrderedDict()
         self.hits = self.misses = self.evictions = 0
+        self._signed_key = self._signed_field = None
+        self._signed_bytes = 0
 
     def __enter__(self):
         return self
@@ -67,6 +69,7 @@ class SceneWorld:
         self.close()
 
     def close(self):
+        self._clear_signed()
         self.meshes.clear()
         self.cells.clear()
         self.vdb_fields.clear()
@@ -112,6 +115,8 @@ class SceneWorld:
 
     def sleep(self, object_id, prefix=()):
         """Drop a spatial subtree, or all derived data for the object."""
+        if self._signed_key and self._signed_key[0] == object_id:
+            self._clear_signed()
         keys = [k for k in self.cells if k[0] == object_id and k[2][:len(prefix)] == prefix]
         for key in keys:
             self._drop_cell(key)
@@ -125,6 +130,8 @@ class SceneWorld:
         return len(keys)
 
     def _drop_mesh(self, key):
+        if key == self._signed_key:
+            self._clear_signed()
         del self.meshes[key]
         self.mesh_bytes -= self.mesh_sizes.pop(key)
 
@@ -204,6 +211,9 @@ class SceneWorld:
         size = deep_size((key, sample))
         if size > self.max_cell_bytes:
             return sample
+        if (self.cell_bytes + self._signed_bytes + size > self.max_cell_bytes
+                or len(self.cells) + self._signed_count() >= self.max_cells):
+            self._clear_signed()
         while self.cells and (len(self.cells) >= self.max_cells
                              or self.cell_bytes + size > self.max_cell_bytes):
             self._drop_cell(next(iter(self.cells)))
@@ -286,6 +296,78 @@ class SceneWorld:
                 "truncated": bool(stack), "root_covers_object_bounds": True,
                 "scope": "object bounding cube, not the exterior beyond it"}
 
+    def _clear_signed(self):
+        self._signed_key = self._signed_field = None
+        self._signed_bytes = 0
+
+    def _signed_count(self):
+        return len(self._signed_field.cache) if self._signed_field is not None else 0
+
+    def signed_probe(self, object_id, point, *, tolerance=.01):
+        """Continuous signed interpolation with revision-keyed bounded sample cache.
+
+        Arbitrary closed meshes remain conditional on valid, non-self-intersecting
+        solid input. Open/ambiguous input never invents a sign.
+        """
+        from src.implicit_geometry import AdaptiveField, mesh_field, positive
+
+        p, tolerance = xyz(point), positive(tolerance)
+        key, mesh = self._mesh(object_id)
+        if self._signed_key != key:
+            self._clear_signed()
+        field = self._signed_field
+        try:
+            if field is None:
+                count = max(8, min(4096, self.max_cells, self.max_cell_bytes//512))
+                field = AdaptiveField(mesh_field(mesh), max_depth=min(self.max_depth, 20),
+                                      max_samples=count)
+            result = field.query(p, tolerance)
+        except ValueError as exc:
+            self._clear_signed()
+            return dict(id=object_id, revision=key[1], value=None, error_bound=None,
+                        occupancy="unknown", bound_certified=False, reason=str(exc))
+        size = deep_size(field.cache)
+        if (key in self.meshes and size + self.cell_bytes <= self.max_cell_bytes
+                and len(field.cache) + len(self.cells) <= self.max_cells):
+            self._signed_key, self._signed_field, self._signed_bytes = key, field, size
+        else:
+            self._clear_signed()
+        return dict(result, id=object_id, revision=key[1], retained_samples=self._signed_count(),
+                    sign_certified=False, source="mesh_winding_conditional")
+
+    def topology(self, object_id, *, crease=30., limit=32):
+        from src.shape_analysis import topology
+
+        key, mesh = self._mesh(object_id)
+        return dict(topology(mesh, crease, limit), id=object_id, revision=key[1])
+
+    def shape_fit(self, object_id, *, samples=256):
+        from src.shape_analysis import shape_fit
+
+        key, mesh = self._mesh(object_id)
+        try:
+            report = shape_fit(mesh, samples)
+        except ImportError as exc:
+            raise RuntimeError("Shape fitting requires NumPy; install reconstruction dependencies") from exc
+        return dict(report, id=object_id, revision=key[1])
+
+    def section_graph(self, object_id, *, axis=(0, 0, 1), slices=16):
+        from src.shape_analysis import section_graph
+
+        key, mesh = self._mesh(object_id)
+        return dict(section_graph(mesh, axis, slices), id=object_id, revision=key[1])
+
+    def contact(self, object_id, other_id, *, pair_budget=100000, tolerance=1e-6):
+        from src.shape_analysis import contact
+
+        if object_id == other_id:
+            raise ValueError("Contact requires distinct objects")
+        key, first = self._mesh(object_id)
+        other_key, second = self._mesh(other_id)
+        return dict(contact(first, second, pair_budget, tolerance),
+                    id=object_id, revision=key[1], other_id=other_id,
+                    other_revision=other_key[1])
+
     def _drop_vdb(self, key):
         self.vdb_bytes -= self.vdb_fields.pop(key).resident_bytes
 
@@ -331,9 +413,10 @@ class SceneWorld:
                 self.db.execute("SELECT id, payload FROM references_evidence")]
 
     def stats(self):
-        return {"cached_cells": len(self.cells), "resident_meshes": len(self.meshes),
+        return {"cached_cells": len(self.cells) + self._signed_count(), "resident_meshes": len(self.meshes),
+                "signed_samples": self._signed_count(), "signed_sample_bytes": self._signed_bytes,
                 "cell_limit": self.max_cells, "mesh_limit": self.max_meshes,
-                "estimated_cell_bytes": self.cell_bytes, "estimated_mesh_bytes": self.mesh_bytes,
+                "estimated_cell_bytes": self.cell_bytes + self._signed_bytes, "estimated_mesh_bytes": self.mesh_bytes,
                 "cell_byte_budget": self.max_cell_bytes, "mesh_byte_budget": self.max_mesh_bytes,
                 "vdb_bytes": self.vdb_bytes, "vdb_byte_budget": self.max_vdb_bytes,
                 "hits": self.hits, "misses": self.misses, "evictions": self.evictions}

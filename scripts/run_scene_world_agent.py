@@ -142,6 +142,11 @@ def run(args):
                               "Geometry operations use native_id (name); spatial tools use persistent id. "
                               "Construct complete 3D shapes; preserve good geometry, make selective repairs. "
                               "Reference evidence is optional and does not override the goal. "
+                              "Use topology and shape_fit for measurable structure, section_graph for possible branching, "
+                              "contact for actual surface gaps, and signed_probe for conditional signed geometry. "
+                              "These are not semantic classifications or certified arbitrary solid validity. "
+                              "Use implicit_mesh for CSG volume construction when useful, or conventional editable primitives "
+                              "and mesh operations for crisp low-poly features. "
                               "Request spatial information using {\"action\":\"query\",\"name\":\"tool\","
                               "\"args\":{...}} or return a typed execute/finish/block decision. "
                               "For execute include revision, reason, operations [{op,params}]. "
@@ -172,6 +177,9 @@ def run(args):
                     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc:
                         feedback = {"status": "rejected", "detail": str(exc)}
                     if tx.revision != before:
+                        # Discard old revision caches, including tombstoned IDs, before external sync.
+                        for old in objects:
+                            world.sleep(old["id"])
                         sync(tx, database, str(output))
                         report["syncs"] += 1
                         for obj in world.objects():

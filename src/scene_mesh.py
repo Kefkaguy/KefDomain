@@ -37,7 +37,10 @@ def length(a):
 
 
 def bounds(points):
-    return tuple(tuple(fn(axis) for axis in zip(*points)) for fn in (min, max))
+    axes = tuple(zip(*points))
+    if len(axes) != 3 or not all(axes):
+        raise ValueError("Expected nonempty XYZ bounds")
+    return tuple(tuple(fn(axis) for axis in axes) for fn in (min, max))
 
 
 def box_distance2(p, bb):
