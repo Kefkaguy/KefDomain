@@ -106,7 +106,26 @@ def create(op, params):
         obj.name = name
     else:
         mesh = bpy.data.meshes.new(name)
-        if op == "mesh":
+        if op == "implicit_mesh":
+            from src.implicit_geometry import compile_field, extract_mesh
+            from src.scene_mesh import TriangleMesh
+
+            def resolve(source):
+                source_mesh = evaluated(object_by_id(source))
+                return TriangleMesh(source_mesh.points, source_mesh.triangles)
+
+            field = compile_field(params["nodes"], resolve)
+            result = extract_mesh(field, depth=params.get("depth", 4),
+                                  max_faces=min(MAX_TRIANGLES, 100000))
+            points, faces = result["vertices"], result["triangles"]
+            if (len(points) > MAX_VERTICES
+                    or any(abs(x) > 10000 for point in points for x in point)):
+                raise Rejected("resource_limit", "Implicit result exceeds coordinate/vertex limit")
+            mesh.from_pydata(points, [], faces)
+            if mesh.validate(verbose=False):
+                raise Rejected("invalid_mesh", "Blender repaired implicit surface")
+            mesh.update()
+        elif op == "mesh":
             points, faces = params["vertices"], params["faces"]
             if any(len(set(f)) != len(f) or max(f) >= len(points) for f in faces):
                 raise Rejected("invalid_face", "Face has repeated or out-of-range vertex indices")
@@ -330,7 +349,7 @@ def attach(obj, surface_obj, params):
 
 def apply(step):
     op, p = step["op"], step["params"]
-    if op in {"create", "mesh", "duplicate"}:
+    if op in {"create", "mesh", "duplicate", "implicit_mesh"}:
         obj = create(op, p)
         return {"affected": [obj.name]}
     obj = object_by_id(p["target"])

@@ -187,7 +187,7 @@ def execute(job, directory):
                     raise Rejected("protected_changed", f"Operation targets protected object {mutation}")
                 if step["op"] == "remove" and mutation in affected:
                     raise Rejected("unstable_identity", "Cannot remove a mesh changed in this batch")
-                if step["op"] in {"create", "mesh", "duplicate"} and mutation in before["objects"]:
+                if step["op"] in {"create", "mesh", "duplicate", "implicit_mesh"} and mutation in before["objects"]:
                     raise Rejected("duplicate_id", "Cannot replace an existing identity in the batch")
                 result = apply(step)
                 affected.update(result["affected"])

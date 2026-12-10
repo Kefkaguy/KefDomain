@@ -128,7 +128,7 @@ class Transactions:
     def execute(self, proposal, reference=None):
         if proposal["revision"] != self.revision:
             return failure("stale_revision", f"Expected revision {self.revision}")
-        if any(step["op"] in {"create", "mesh", "duplicate"}
+        if any(step["op"] in {"create", "mesh", "duplicate", "implicit_mesh"}
                and step["params"]["id"] in self.retired_ids for step in proposal["operations"]):
             return failure("retired_id", "A removed identifier cannot be reused in this run")
         spec = proposal.get("optimize")
