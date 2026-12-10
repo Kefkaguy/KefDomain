@@ -23,6 +23,7 @@ class SpatialTools:
             "complexity": {"object_id": "string", "offset": "integer", "limit": "integer"},
             "relationships": {"object_id": "string", "limit": "integer"},
             "stats": {}, "sleep": {"object_id": "string"},
+            "prefetch": {"object_id": "string"},
             "knowledge": {"object_id": "optional string", "include_stale": "boolean",
                           "offset": "integer", "limit": "integer"},
             "dependencies": {"object_id": "string", "limit": "integer"},
@@ -106,6 +107,8 @@ class SpatialTools:
             return {"total": len(values), "items": values[offset:offset+limit]}
         if name == "sleep":
             return {"released_cells": self.world.sleep(args["object_id"])}
+        if name == "prefetch":
+            return {"resident_cells": self.world.prefetch(args["object_id"])}
         if name == "relationships":
             limit = args.get("limit", 100)
             if type(limit) is not int or not 1 <= limit <= 512:

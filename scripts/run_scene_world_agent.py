@@ -5,19 +5,24 @@ import json
 import os
 import subprocess
 import sys
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.reference_space import ReferenceSpace  # noqa: E402
-from src.scene_tools import SpatialTools  # noqa: E402
-from src.scene_world import SceneWorld  # noqa: E402
+from src.construction_actions import ObjectNames, parse_action, summarize_batch
+from src.construction_plan import PLAN, ConstructionPlan
+from src.construction_resources import ResourceMonitor
+from src.construction_review import parse_review, render_review, review_prompt
+from src.reference_space import ReferenceSpace
+from src.scene_tools import SpatialTools
+from src.scene_world import SceneWorld
 
 
-def request_model(endpoint, model, prompt, images, *, timeout, api_key=None):
+def request_model(endpoint, model, prompt, images, *, timeout, api_key=None,
+                  max_tokens=2000, reviewer=False, schema=None):
     content = [{"type": "text", "text": prompt}]
     for path in images:
         data = path.read_bytes()
@@ -25,12 +30,16 @@ def request_model(endpoint, model, prompt, images, *, timeout, api_key=None):
             raise ValueError("Expected bounded PNG evidence")
         content.append({"type": "image_url", "image_url": {
             "url": "data:image/png;base64,"+base64.b64encode(data).decode("ascii")}})
-    payload = {"messages": [{"role": "system", "content": "You are a spatial modeling agent. "
+    role = "You are a separate scene reviewer." if reviewer else "You are a spatial modeling agent."
+    payload = {"messages": [{"role": "system", "content": role + " "
                             "Return one JSON object. User intent is the goal. Reference is optional evidence."},
                            {"role": "user", "content": content if images else prompt}],
-               "temperature": .2, "max_tokens": 2000, "response_format": {"type": "json_object"}}
+               "temperature": .2, "max_tokens": max_tokens, "response_format": {"type": "json_object"}}
     if model:
         payload["model"] = model
+    if schema is not None:
+        payload["response_format"] = {"type": "json_schema",
+                                      "json_schema": {"name": "construction_plan", "schema": schema}}
     request = Request(endpoint, data=json.dumps(payload).encode(), method="POST",
                       headers={"Content-Type": "application/json"})
     if api_key:
@@ -41,7 +50,7 @@ def request_model(endpoint, model, prompt, images, *, timeout, api_key=None):
         raise ValueError("Oversize model response")
     choice = json.loads(data)["choices"][0]
     if choice.get("finish_reason") != "stop":
-        raise ValueError("Incomplete model response")
+        raise ValueError(f"Incomplete model response ({choice.get('finish_reason')}); return a smaller decision")
     raw = choice["message"]["content"]
     if not isinstance(raw, str) or len(raw) > 60_000:
         raise ValueError("Invalid response")
@@ -71,11 +80,13 @@ def bounded(value, limit=16000):
 
 
 def run(args):
-    from src.model_runtime import owned_server, require_free_port, server_command
-    from src.spatial_registry import decision, prompt_catalog
+    from collections import deque
+
+    from src.model_runtime import construction_server_command, owned_server, require_free_port
+    from src.spatial_registry import prompt_catalog
     from src.spatial_transaction import Transactions, write_json
 
-    if args.turns < 1 or args.seconds <= 0 or args.worker_calls < 1:
+    if not 1 <= args.turns <= 100 or args.seconds <= 0 or args.worker_calls < 1 or args.worker_seconds <= 0:
         raise ValueError("Invalid run budgets")
     if args.server_exe and (not args.server_model or args.endpoint != "http://127.0.0.1:8080/v1/chat/completions"):
         raise ValueError("Owned llama.cpp requires --server-model and default endpoint")
@@ -83,6 +94,15 @@ def run(args):
         raise ValueError("SAM requires matching MoGe evidence")
     if args.moge_python and not args.reference:
         raise ValueError("Reference perception requires --reference")
+    plan_path = getattr(args, "plan", None)
+    direct = getattr(args, "direct", False)
+    if direct and plan_path:
+        raise ValueError("--plan and --direct are mutually exclusive")
+    plan = None
+    if plan_path:
+        if plan_path.stat().st_size > 60_000:
+            raise ValueError("Construction plan exceeds the size limit")
+        plan = ConstructionPlan(parse_action(plan_path.read_text(encoding="utf-8")), 0)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     tx = Transactions(args.blender, output, seconds=args.seconds,
@@ -90,19 +110,40 @@ def run(args):
     report = {"status": "running", "goal": args.goal, "attempts": [], "syncs": 0}
     database = output / "scene-space.sqlite3"
     reference, evidence = None, None
+    references = []
+    history = deque(maxlen=5)
+    rejections = {}
+    reviews = []
+    max_tokens = getattr(args, "max_response_tokens", 2000)
+    if not 256 <= max_tokens <= 8192:
+        raise ValueError("Response token budget must be 256..8192")
+    inputs = ([args.reference] if args.reference else []) + list(getattr(args, "extra_reference", []))
+    if len(inputs) > 3 or any(not path.is_file() for path in inputs):
+        raise ValueError("Supply up to three existing reference files")
+    monitor = None
+    stack = ExitStack()
     try:
-        if args.reference:
+        minimum_ram = getattr(args, "min_free_ram_mib", 0)
+        if minimum_ram < 0:
+            raise ValueError("Minimum free RAM cannot be negative")
+        if getattr(args, "telemetry", False) or minimum_ram:
+            monitor = stack.enter_context(ResourceMonitor(output / "resources.jsonl", minimum_ram))
+        if inputs:
             from PIL import Image, ImageOps
 
-            reference = output / "reference.png"
-            with Image.open(args.reference) as image:
-                if image.width*image.height > 20_000_000:
-                    raise ValueError("Reference exceeds pixel limit")
-                image = ImageOps.exif_transpose(image).convert("RGB")
-                image.thumbnail((1024, 1024))
-                image.save(reference)
+            for i, source in enumerate(inputs):
+                path = output / ("reference.png" if i == 0 else f"reference-{i+1}.png")
+                with Image.open(source) as image:
+                    if image.width*image.height > 20_000_000:
+                        raise ValueError("Reference exceeds pixel limit")
+                    image = ImageOps.exif_transpose(image).convert("RGB")
+                    image.thumbnail((1024, 1024))
+                    image.save(path)
+                references.append(path)
+            reference = references[0]
         if args.moge_python:
             from moge_geometry import observe_moge
+
             from src.molmo_inventory import observe_molmo_inventory
 
             if args.server_exe:
@@ -121,25 +162,36 @@ def run(args):
         tx.initialize(args.source.resolve(strict=True) if args.source else None)
         sync(tx, database, str(output))
         report["syncs"] += 1
-        with SceneWorld(database) as world:
+        if plan:
+            write_json(output / "construction-plan.json", plan.snapshot())
+        with SceneWorld(database, max_page_bytes=getattr(args, "page_mib", 32) * 1024**2) as world:
             tools = SpatialTools(world)
             if evidence:
                 world.add_reference(evidence.report())
-            command = server_command(args.server_exe, args.server_model) if args.server_exe else None
-            if command:
-                command[command.index("-c")+1] = "8192"
+            command = (construction_server_command(args.server_exe, args.server_model,
+                       getattr(args, "server_profile", "consumer"), getattr(args, "context_tokens", None))
+                       if args.server_exe else None)
             runtime = owned_server(command, output / "reasoning.log", ROOT,
                                    timeout=tx.time_left()) if command else nullcontext()
             feedback = {}
             with runtime:
                 for turn in range(args.turns):
+                    if monitor and minimum_ram and monitor.below_minimum():
+                        report["status"] = "memory_budget_exhausted"
+                        break
                     if tx.time_left() <= 0:
                         report["status"] = "budget_exhausted"
                         break
                     objects = world.objects()
-                    summaries = [dict(o, **{"measurements": world.inspect(o["id"])}) for o in objects[:24]]
+                    names = ObjectNames(objects)
+                    scene = tx.accepted["result"]["scene"]["objects"]
+                    summaries = [{"id": name, "bounds": row["evaluated"]["bounds"],
+                                  "triangles": row["evaluated"]["triangles"],
+                                  "closed": row["evaluated"]["closed_oriented"],
+                                  "materials": len(row["materials"])}
+                                 for name, row in scene.items() if row["type"] == "MESH"][:48]
                     prompt = (f"Goal: {args.goal}\nAccepted revision: {tx.revision}\n"
-                              "Geometry operations use native_id (name); spatial tools use persistent id. "
+                              "Use the object names in Objects for geometry and spatial tools. "
                               "Construct complete 3D shapes; preserve good geometry, make selective repairs. "
                               "Reference evidence is optional and does not override the goal. "
                               "Use topology and shape_fit for measurable structure, section_graph for possible branching, "
@@ -160,40 +212,139 @@ def run(args):
                               "and mesh operations for crisp low-poly features. "
                               "Request spatial information using {\"action\":\"query\",\"name\":\"tool\","
                               "\"args\":{...}} or return a typed execute/finish/block decision. "
-                              "For execute include revision, reason, operations [{op,params}]. "
+                              "For execute use exactly action='execute', revision, reason and "
+                              "operations [{op,params}], with optional constraints. "
+                              "For finish or block use only action, revision and reason. "
                               "Do not claim visual review if no render was provided.\n"
                               f"Objects: {bounded(summaries)}\nSpatial tools: {bounded(tools.catalog())}\n"
                               f"Current semantic knowledge: {bounded(tools.intelligence.knowledge(limit=12), 4000)}\n"
-                              f"Geometry operations: {prompt_catalog()}\nPrevious feedback: {bounded(feedback)}\n")
+                              f"Geometry operations: {prompt_catalog()}\n"
+                              f"Previous feedback: {bounded(feedback, 3000)}\n"
+                              f"Recent action results: {bounded(list(history), 2400)}\n")
+                    if not direct:
+                        if plan is None:
+                            prompt += (
+                                "First return a construction plan with action='plan', revision and tasks. "
+                                "Each task requires id, goal, objects (native names), and strategy "
+                                "(primitive, mesh, implicit_mesh, edit, or mixed). Optional: after "
+                                "(earlier task IDs), parent (earlier task ID), closed and material "
+                                "(lists of this task's objects), and contact (list of "
+                                "{objects:[name,name],tolerance:number}). List tasks in build order, "
+                                "include all parts and their finish, and use only essential contact checks. "
+                                "Example task: {\"id\":\"base\",\"goal\":\"Build base\",\"objects\":[\"Base\"],"
+                                "\"strategy\":\"mesh\",\"closed\":[\"Base\"],\"material\":[\"Base\"]}. "
+                                "Use arrays of names for closed and material. Empty objects are allowed "
+                                "only for an assembly check with dependencies or measured contact. "
+                                "Do not issue execute before the plan is accepted.\n"
+                            )
+                        else:
+                            prompt += (
+                                f"Construction plan: {bounded(plan.snapshot(), 9500)}\n"
+                                "Work on the active task and change only its listed object names. "
+                                "A successful geometry edit automatically checks the active task. "
+                                "Use {action:'verify',revision,task:'task ID'} to check it without editing. "
+                                "Use the latest active task. After all tasks, request finish. "
+                                "Use recalculate_normals to fix only face orientation. For malformed "
+                                "topology, replace_mesh can repair geometry under the existing name.\n"
+                            )
                     if evidence:
                         prompt += (f"Reference evidence: {bounded(evidence.report())}\n"
                                    "Optional query name reference_points, args object_id (optional), limit (1..512).\n")
-                    images = ([tx.accepted["preview"]]+([reference] if reference else [])) if args.vision else []
+                    images = [tx.accepted["preview"], *references] if args.vision and summaries else (
+                        references if args.vision else [])
                     if images:
-                        prompt += "First image is current Blender render; second, if present, is optional reference.\n"
+                        prompt += ("The first image is the current Blender render. Later images are optional references.\n"
+                                   if summaries else "The scene is empty; all images are optional references.\n")
                     before = tx.revision
+                    action = None
+                    fingerprint = None
                     try:
                         raw = request_model(args.endpoint, args.model, prompt, images,
-                                            timeout=tx.time_left(), api_key=os.getenv("KEFDOMAIN_API_KEY"))
-                        item = json.loads(raw)
-                        if item.get("action") == "query":
+                                            timeout=tx.time_left(), api_key=os.getenv("KEFDOMAIN_API_KEY"),
+                                            max_tokens=max_tokens,
+                                            **({"schema": PLAN} if command and not direct and not plan else {}))
+                        (output / f"turn-{turn+1:03d}.json").write_text(raw, encoding="utf-8")
+                        item = parse_action(raw)
+                        action = item["action"]
+                        if action == "plan" and not direct:
+                            if plan is not None:
+                                raise ValueError("A construction plan already exists; follow the active task")
+                            plan = ConstructionPlan(item, before)
+                            feedback = {"status": "planned", "task": plan.active["id"]}
+                        elif action == "verify" and plan:
+                            feedback = plan.verify(item, before, scene, world)
+                        elif action == "query":
                             name, parameters = item["name"], item.get("args", {})
-                            feedback = evidence.points(**parameters) if name == "reference_points" and evidence else tools.call(name, parameters)
-                        elif item.get("action") == "remember":
+                            feedback = (evidence.points(**parameters) if name == "reference_points" and evidence
+                                        else tools.call(name, names.arguments(parameters)))
+                        elif action == "remember":
                             if set(item) != {"action", "revision", "args"} or type(item["revision"]) is not int or item["revision"] != tx.revision:
                                 raise ValueError("Stale or invalid semantic action")
                             parameters = item["args"]
                             if not isinstance(parameters, dict) or "source" in parameters:
                                 raise ValueError("Model cannot assign semantic provenance")
-                            feedback = tools.intelligence.remember(**parameters, source="model")
+                            feedback = tools.intelligence.remember(**names.arguments(parameters), source="model")
                         else:
-                            proposal = decision(raw, tx.revision)
-                            if proposal["action"] in {"finish", "block"}:
-                                report["status"] = "agent_finish_unverified" if proposal["action"] == "finish" else "agent_blocked"
+                            proposal = names.proposal(item, before)
+                            if action == "block":
+                                report["status"] = "agent_blocked"
                                 report["reason"] = proposal["reason"]
                                 break
-                            feedback = tx.execute(proposal, reference)
-                    except (ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc:
+                            if not direct and plan is None:
+                                raise ValueError("Submit the initial construction plan before execute or finish")
+                            if action == "finish":
+                                if plan and plan.active:
+                                    raise ValueError(f"Verify the active task {plan.active['id']} before finish")
+                                failures = plan.recheck(scene, world) if plan else {}
+                                if failures:
+                                    plan.reopen(failures)
+                                    raise ValueError(f"Completed tasks need repair: {bounded(failures, 1200)}")
+                                if not args.vision or getattr(args, "skip_review", False):
+                                    report.update(status="agent_finish_unverified", reason=proposal["reason"])
+                                    break
+                                if len(reviews) >= 3:
+                                    report.update(status="review_limit_reached", reason=proposal["reason"])
+                                    break
+                                review_image = render_review(tx, ROOT, len(reviews) + 1)
+                                review_endpoint = getattr(args, "review_endpoint", None)
+                                try:
+                                    review_raw = request_model(
+                                        review_endpoint or args.endpoint,
+                                        getattr(args, "review_model", None) or (args.model if not review_endpoint else None),
+                                        review_prompt(args.goal, summaries, len(references)),
+                                        [review_image, *references], timeout=tx.time_left(),
+                                        api_key=os.getenv("KEFDOMAIN_REVIEW_API_KEY" if review_endpoint
+                                                          else "KEFDOMAIN_API_KEY"),
+                                        max_tokens=max_tokens, reviewer=True,
+                                    )
+                                    (review_image.parent / "response.json").write_text(review_raw, encoding="utf-8")
+                                    review = parse_review(review_raw, names.persistent)
+                                except (ValueError, KeyError, TypeError, OSError) as exc:
+                                    review = {"verdict": "uncertain", "objects": [], "reason": str(exc)[:600]}
+                                reviews.append(dict(review, revision=before,
+                                                    views=str(review_image.relative_to(output))))
+                                targets = set(review["objects"])
+                                repair = [task["id"] for task in plan.tasks
+                                          if targets.intersection(task["objects"])] if plan else []
+                                if review["verdict"] == "pass" or not repair:
+                                    report.update(status="passed_visual_review" if review["verdict"] == "pass"
+                                                  else "visual_review_unresolved", reason=review["reason"])
+                                    break
+                                plan.reopen(repair)
+                                feedback = review
+                            else:
+                                if plan:
+                                    plan.check_scope(proposal)
+                                fingerprint = json.dumps({k: v for k, v in proposal.items() if k != "reason"},
+                                                         sort_keys=True)
+                                if fingerprint in rejections:
+                                    raise ValueError("Same batch already rejected at this revision: " +
+                                                     rejections[fingerprint])
+                                feedback = summarize_batch(tx.execute(proposal, reference))
+                                if feedback["status"] == "rejected":
+                                    rejections[fingerprint] = feedback.get("detail", "rejected")[:350]
+                    except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, OSError,
+                            subprocess.SubprocessError) as exc:
                         feedback = {"status": "rejected", "detail": str(exc)}
                     if tx.revision != before:
                         # Discard old revision caches, including tombstoned IDs, before external sync.
@@ -202,8 +353,19 @@ def run(args):
                         sync(tx, database, str(output))
                         report["syncs"] += 1
                         for obj in world.objects():
-                            world.sleep(obj["id"])
-                    report["attempts"].append({"turn": turn, "revision": tx.revision,
+                            world.sleep(obj["id"], persist=False)
+                        if plan and plan.active:
+                            current_scene = tx.accepted["result"]["scene"]["objects"]
+                            task = plan.active["id"]
+                            verification = plan.verify({"action": "verify", "revision": tx.revision,
+                                                        "task": task}, tx.revision, current_scene, world)
+                            feedback["task_check"] = verification
+                            feedback["active_task"] = plan.active["id"] if plan.active else None
+                    history.append({"action": action, "revision": tx.revision,
+                                    "result": bounded(feedback, 500)})
+                    if plan:
+                        write_json(output / "construction-plan.json", plan.snapshot())
+                    report["attempts"].append({"turn": turn, "action": action, "revision": tx.revision,
                                                "feedback": bounded(feedback)})
                     write_json(output / "v2-report.json", report)
                 else:
@@ -212,8 +374,12 @@ def run(args):
         report.update(status="failed", error=str(exc))
         raise
     finally:
+        stack.close()
         report["accepted_revision"] = tx.revision
         report["budget"] = tx.budget()
+        report["reviews"] = reviews
+        if monitor:
+            report["resources"] = monitor.summary()
         write_json(output / "v2-report.json", report)
     return report
 
@@ -225,11 +391,24 @@ def main():
     p.add_argument("--blender", default="blender")
     p.add_argument("--source", type=Path)
     p.add_argument("--reference", type=Path)
+    p.add_argument("--extra-reference", type=Path, action="append", default=[])
     p.add_argument("--vision", action="store_true")
     p.add_argument("--endpoint", default="http://127.0.0.1:8080/v1/chat/completions")
     p.add_argument("--model", help="Model name for an external OpenAI-compatible endpoint")
     p.add_argument("--server-exe", type=Path)
     p.add_argument("--server-model")
+    p.add_argument("--server-profile", choices=("consumer", "compatible"), default="consumer")
+    p.add_argument("--context-tokens", type=int, choices=range(4096, 32769), metavar="4096..32768")
+    p.add_argument("--max-response-tokens", type=int, default=2000)
+    p.add_argument("--page-mib", type=int, default=32, help="Compressed spatial page budget; 0 disables")
+    p.add_argument("--telemetry", action="store_true", help="Sample process RAM and GPU memory")
+    p.add_argument("--min-free-ram-mib", type=int, default=0,
+                   help="Stop between turns below this system RAM reserve")
+    p.add_argument("--direct", action="store_true", help="Use the unplanned construction baseline")
+    p.add_argument("--plan", type=Path, help="Use a validated construction plan from a JSON file")
+    p.add_argument("--review-endpoint", help="Optional separate OpenAI-compatible review endpoint")
+    p.add_argument("--review-model", help="Model name for the visual reviewer")
+    p.add_argument("--skip-review", action="store_true", help="Skip the final multi-view review")
     p.add_argument("--moge-python", type=Path)
     p.add_argument("--sam-python", type=Path)
     p.add_argument("--sam-backend", choices=("sam2", "sam3"), default="sam2")

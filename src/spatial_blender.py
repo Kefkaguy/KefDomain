@@ -95,6 +95,18 @@ def new_name(name):
         raise Rejected("resource_limit", "Scene object limit reached")
 
 
+def populate_mesh(mesh, params):
+    points, faces = params["vertices"], params["faces"]
+    if any(len(set(f)) != len(f) or max(f) >= len(points) for f in faces):
+        raise Rejected("invalid_face", "Face has repeated or out-of-range vertex indices")
+    if len({tuple(sorted(f)) for f in faces}) != len(faces):
+        raise Rejected("invalid_face", "Duplicate face vertex sets")
+    mesh.from_pydata(points, [], faces)
+    if mesh.validate(verbose=False):
+        raise Rejected("invalid_mesh", "Blender repaired malformed input mesh")
+    mesh.update()
+
+
 def create(op, params):
     name = params["id"]
     new_name(name)
@@ -126,15 +138,7 @@ def create(op, params):
                 raise Rejected("invalid_mesh", "Blender repaired implicit surface")
             mesh.update()
         elif op == "mesh":
-            points, faces = params["vertices"], params["faces"]
-            if any(len(set(f)) != len(f) or max(f) >= len(points) for f in faces):
-                raise Rejected("invalid_face", "Face has repeated or out-of-range vertex indices")
-            if len({tuple(sorted(f)) for f in faces}) != len(faces):
-                raise Rejected("invalid_face", "Duplicate face vertex sets")
-            mesh.from_pydata(points, [], faces)
-            if mesh.validate(verbose=False):
-                raise Rejected("invalid_mesh", "Blender repaired malformed input mesh")
-            mesh.update()
+            populate_mesh(mesh, params)
         else:
             bm = bmesh.new()
             segments = params.get("segments", 16)
@@ -370,6 +374,17 @@ def apply(step):
     if op == "transform":
         static_transform(obj)
         apply_transform(obj, p)
+    elif op == "replace_mesh":
+        static_transform(obj)
+        if (obj.modifiers or obj.data.shape_keys or obj.data.uv_layers or obj.vertex_groups
+                or any(slot.link == "OBJECT" for slot in obj.material_slots)):
+            raise Rejected("unsupported_mesh", "Replace only a static mesh without UVs or deformation data")
+        replacement = bpy.data.meshes.new(f"{name} geometry")
+        populate_mesh(replacement, p)
+        material = next((slot.material for slot in obj.material_slots if slot.material), None)
+        if material:
+            replacement.materials.append(material)
+        obj.data = replacement
     elif op == "attach":
         if name == p["surface"]:
             raise Rejected("same_object", "Target and surface must differ")
@@ -398,6 +413,20 @@ def apply(step):
             obj.data.materials.append(material)
             for face in faces:
                 face.material_index = len(obj.data.materials) - 1
+        elif op == "recalculate_normals":
+            bm = bmesh.new()
+            try:
+                bm.from_mesh(obj.data)
+                if not bm.faces or any(not edge.is_manifold for edge in bm.edges):
+                    raise Rejected("open_solid", "Reorientation requires a closed mesh")
+                bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+                bm.to_mesh(obj.data)
+                obj.data.update()
+            finally:
+                bm.free()
+            quality = evaluated(obj).quality()
+            if not quality["closed_oriented"] or not (quality["signed_volume"] or 0) > 0:
+                raise Rejected("open_solid", "Reorientation did not produce a closed positive volume")
         elif op == "deform":
             kwargs = {key: value for key, value in p.items() if key not in {"target", "bounds"}}
             points = deform(base, selected, **kwargs)

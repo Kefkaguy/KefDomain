@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KefDomain Scene Workspace</title>
+  <link rel="stylesheet" href="/workspace.css">
+  <script defer src="/workspace.js"></script>
+</head>
+<body>
+  <header><h1>KefDomain <span>Scene Workspace</span></h1><p id="status" role="status"></p></header>
+  <main>
+    <section class="viewport" aria-label="Scene viewport">
+      <div class="toolbar">
+        <button id="reset">Reset view</button>
+        <label><input type="checkbox" id="wire"> Wireframe</label>
+        <label><input type="checkbox" id="isolate"> Isolate selected</label>
+        <button id="skeleton">Skeleton</button>
+        <button id="samples">Spatial samples</button>
+      </div>
+      <canvas id="view" aria-label="Scene preview" tabindex="0"></canvas>
+      <p class="hint">Drag to orbit · scroll to zoom · arrow keys to rotate</p>
+    </section>
+    <aside>
+      <section><h2>Objects</h2><label for="objects">Selected object</label><select id="objects"></select>
+        <div class="toolbar"><button id="inspect">Measure</button><button id="graph">Scene relationships</button></div>
+        <form id="probe"><label for="xyz">World XYZ</label>
+          <div class="toolbar"><input id="xyz" value="0, 0, 0"><button>Probe</button></div>
+        </form>
+      </section>
+      <section><h2>Measurements</h2><pre id="details"></pre></section>
+      <section><h2>Construction progress</h2><p id="progress">Waiting for a construction run.</p>
+        <ol id="tasks"></ol><details><summary>Revision history</summary><ol id="history"></ol></details>
+      </section>
+      <section id="authoring" hidden><h2>Construct or revise</h2>
+        <form id="construct">
+          <label for="goal">Goal</label><textarea id="goal" rows="3" maxlength="1500" required></textarea>
+          <label for="reference">Optional reference</label><input id="reference" type="file" accept="image/png,image/jpeg">
+          <label for="source">Starting checkpoint</label><select id="source"><option value="">Empty scene</option></select>
+          <p class="hint">Choose an earlier revision to branch from that checkpoint.</p>
+          <button id="start">Start construction</button>
+        </form>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>

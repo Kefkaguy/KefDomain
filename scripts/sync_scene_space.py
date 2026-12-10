@@ -23,7 +23,7 @@ def main():
     parser.add_argument("--save-identities", type=Path, help="Optional new .blend with identity properties")
     args = parser.parse_args(sys.argv[sys.argv.index("--")+1:])
     seen = set()
-    with SceneWorld(args.database) as world:
+    with SceneWorld(args.database) as world, world.batch():
         for obj in bpy.context.scene.objects:
             if obj.type != "MESH":
                 continue
@@ -36,10 +36,21 @@ def main():
             if not mesh.triangles:
                 continue
             seen.add(identity)
+            color = [0.62, 0.69, 0.78, 1]
+            slots = obj.material_slots
+            if slots:
+                counts = {i: 0 for i in range(len(slots))}
+                for face in obj.data.polygons:
+                    if face.material_index in counts:
+                        counts[face.material_index] += 1
+                material = slots[max(counts, key=counts.get)].material
+                if material:
+                    color = list(material.diffuse_color)
             world.put_mesh(obj.name, mesh.points, mesh.triangles, object_id=identity,
                            metadata={"source": "blender", "frame": "blender_world_xyz",
                                      "unit_scale": bpy.context.scene.unit_settings.scale_length,
-                                     "namespace": args.namespace, "native_id": obj.name})
+                                     "namespace": args.namespace, "native_id": obj.name,
+                                     "display_color": color})
         if args.namespace:
             for row in world.objects():
                 if row["metadata"].get("namespace") == args.namespace and row["id"] not in seen:
