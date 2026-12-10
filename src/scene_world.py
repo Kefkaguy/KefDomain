@@ -1,0 +1,300 @@
+"""Persistent scene registry and bounded, lazy mesh-backed spatial field."""
+import json
+import sqlite3
+import sys
+from collections import OrderedDict
+from math import dist, isfinite, pi, sqrt
+from pathlib import Path
+from uuid import uuid4
+
+from src.scene_mesh import TriangleMesh, xyz
+
+
+def deep_size(value):
+    """Approximate retained Python payload, excluding allocator and SQLite overhead."""
+    seen = set()
+    stack = [value]
+    total = 0
+    while stack:
+        item = stack.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        total += sys.getsizeof(item)
+        if isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (tuple, list, set)):
+            stack.extend(item)
+        elif hasattr(item, "__dict__"):
+            stack.append(vars(item))
+    return total
+
+
+class SceneWorld:
+    def __init__(self, path, *, max_cells=8192, max_resident_meshes=4, max_depth=16,
+                 max_mesh_bytes=128*1024**2, max_cell_bytes=8*1024**2):
+        if (type(max_cells) is not int or max_cells < 1
+                or type(max_resident_meshes) is not int or max_resident_meshes < 1
+                or type(max_depth) is not int or not 0 <= max_depth <= 24
+                or type(max_mesh_bytes) is not int or max_mesh_bytes < 1
+                or type(max_cell_bytes) is not int or max_cell_bytes < 1):
+            raise ValueError("Invalid resource limits")
+        self.max_cells, self.max_meshes, self.max_depth = max_cells, max_resident_meshes, max_depth
+        self.max_mesh_bytes, self.max_cell_bytes = max_mesh_bytes, max_cell_bytes
+        self.mesh_sizes, self.cell_sizes = {}, {}
+        self.mesh_bytes = self.cell_bytes = 0
+        self.db = sqlite3.connect(str(path))
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS objects (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, revision INTEGER NOT NULL,
+            geometry TEXT NOT NULL, metadata TEXT NOT NULL, active INTEGER NOT NULL)""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS references_evidence (
+            id TEXT PRIMARY KEY, payload TEXT NOT NULL)""")
+        self.db.commit()
+        self.meshes, self.cells = OrderedDict(), OrderedDict()
+        self.hits = self.misses = self.evictions = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        self.meshes.clear()
+        self.cells.clear()
+        self.mesh_sizes.clear()
+        self.cell_sizes.clear()
+        self.mesh_bytes = self.cell_bytes = 0
+        self.db.close()
+
+    def put_mesh(self, name, vertices, triangles, *, object_id=None, metadata=None):
+        mesh = TriangleMesh(vertices, triangles)
+        object_id = object_id or str(uuid4())
+        if not isinstance(object_id, str) or not object_id or not isinstance(name, str):
+            raise ValueError("Invalid object identity")
+        geo = json.dumps({"vertices": mesh.vertices, "triangles": mesh.triangles}, allow_nan=False)
+        metadata = json.dumps(metadata or {}, allow_nan=False)
+        with self.db:
+            row = self.db.execute("SELECT revision, active FROM objects WHERE id=?",
+                                  (object_id,)).fetchone()
+            if row and not row[1]:
+                raise ValueError("Deleted object identity cannot be reused")
+            revision = row[0]+1 if row else 1
+            self.db.execute("""INSERT INTO objects VALUES (?, ?, ?, ?, ?, 1)
+                ON CONFLICT(id) DO UPDATE SET name=excluded.name, revision=excluded.revision,
+                geometry=excluded.geometry, metadata=excluded.metadata""",
+                            (object_id, name, revision, geo, metadata))
+        self.sleep(object_id)
+        self._retain((object_id, revision), mesh)
+        return {"id": object_id, "revision": revision}
+
+    def objects(self):
+        rows = self.db.execute("SELECT id, name, revision, metadata FROM objects WHERE active=1")
+        return [{"id": i, "name": n, "revision": r, "metadata": json.loads(m)}
+                for i, n, r, m in rows]
+
+    def delete(self, object_id):
+        with self.db:
+            result = self.db.execute("UPDATE objects SET active=0, geometry='', revision=revision+1 "
+                                     "WHERE id=? AND active=1", (object_id,))
+            if not result.rowcount:
+                raise KeyError(object_id)
+        self.sleep(object_id)
+
+    def sleep(self, object_id, prefix=()):
+        """Drop a spatial subtree, or all derived data for the object."""
+        keys = [k for k in self.cells if k[0] == object_id and k[2][:len(prefix)] == prefix]
+        for key in keys:
+            self._drop_cell(key)
+        if not prefix:
+            for key in list(self.meshes):
+                if key[0] == object_id:
+                    self._drop_mesh(key)
+        return len(keys)
+
+    def _drop_mesh(self, key):
+        del self.meshes[key]
+        self.mesh_bytes -= self.mesh_sizes.pop(key)
+
+    def _drop_cell(self, key):
+        del self.cells[key]
+        self.cell_bytes -= self.cell_sizes.pop(key)
+
+    def _retain(self, key, mesh):
+        size = deep_size((key, mesh))
+        if size > self.max_mesh_bytes:
+            return False
+        if key in self.meshes:
+            self._drop_mesh(key)
+        while self.meshes and (len(self.meshes) >= self.max_meshes
+                              or self.mesh_bytes + size > self.max_mesh_bytes):
+            self._drop_mesh(next(iter(self.meshes)))
+        self.meshes[key] = mesh
+        self.mesh_sizes[key] = size
+        self.mesh_bytes += size
+        return True
+
+    def _mesh(self, object_id):
+        row = self.db.execute("SELECT revision FROM objects WHERE id=? AND active=1",
+                              (object_id,)).fetchone()
+        if not row:
+            raise KeyError(object_id)
+        key = (object_id, row[0])
+        if key not in self.meshes:
+            data = self.db.execute("SELECT geometry FROM objects WHERE id=? AND revision=?",
+                                   key).fetchone()
+            if not data:
+                raise RuntimeError("Scene changed during read; retry")
+            mesh = TriangleMesh(**json.loads(data[0]))
+            if not self._retain(key, mesh):
+                # Oversize mesh is usable for this query, but is never retained.
+                return key, mesh
+        self.meshes.move_to_end(key)
+        return key, self.meshes[key]
+
+    def inspect(self, object_id):
+        key, mesh = self._mesh(object_id)
+        lo, hi = mesh.bounds
+        return {"id": object_id, "revision": key[1], "bounds": mesh.bounds,
+                "dimensions": tuple(b-a for a, b in zip(lo, hi)),
+                "vertices": len(mesh.vertices), "triangles": len(mesh.triangles),
+                "closed_oriented_edges": mesh.closed_oriented,
+                "surface_area": mesh.area,
+                "volume_estimate": abs(mesh.oriented_volume) if mesh.closed_oriented else None,
+                "solid_validity_certified": False}
+
+    def geometry(self, object_id):
+        _, mesh = self._mesh(object_id)
+        return {"vertices": mesh.vertices, "triangles": mesh.triangles}
+
+    def complexity(self, object_id):
+        _, mesh = self._mesh(object_id)
+        return mesh.complexity()
+
+    def exact(self, object_id, point):
+        point = xyz(point)
+        key, mesh = self._mesh(object_id)
+        hit = mesh.nearest(point)
+        occupancy = mesh.occupancy(point, hit["distance"])
+        signed = {"inside": -hit["distance"], "outside": hit["distance"], "surface": 0.}.get(occupancy)
+        return dict(hit, id=object_id, revision=key[1], occupancy=occupancy,
+                    signed_distance_estimate=signed, sign_certified=False, source="mesh")
+
+    def _sample(self, key, mesh, center):
+        if key in self.cells:
+            self.hits += 1
+            self.cells.move_to_end(key)
+            return self.cells[key]
+        self.misses += 1
+        hit = mesh.nearest(center)
+        sample = (hit["distance"], hit["normal_variation"], hit["feature_scale"])
+        size = deep_size((key, sample))
+        if size > self.max_cell_bytes:
+            return sample
+        while self.cells and (len(self.cells) >= self.max_cells
+                             or self.cell_bytes + size > self.max_cell_bytes):
+            self._drop_cell(next(iter(self.cells)))
+            self.evictions += 1
+        self.cells[key] = sample
+        self.cell_sizes[key] = size
+        self.cell_bytes += size
+        return sample
+
+    def query(self, object_id, point, *, tolerance=0.01, adaptive=True, signed=False):
+        """Bounded unsigned distance approximation; optional exact winding sign."""
+        p = xyz(point)
+        if not isfinite(tolerance) or tolerance <= 0:
+            raise ValueError("Tolerance must be finite and positive")
+        key, mesh = self._mesh(object_id)
+        lo, hi = mesh.bounds
+        center = tuple((a+b)/2 for a, b in zip(lo, hi))
+        half = max(max(b-a for a, b in zip(lo, hi))/2, mesh.epsilon)
+        path = ()
+        if any(abs(x-c) > half for x, c in zip(p, center)):
+            hit = mesh.nearest(p)
+            value, bound, local = hit["distance"], 0., tolerance
+        else:
+            while True:
+                value, variation, scale = self._sample((*key, path), mesh, center)
+                bound = dist(p, center)
+                # Feature-driven refinement only near surfaces; never weakens caller tolerance.
+                local = tolerance
+                if adaptive and value <= 2*half:
+                    local = min(local, max(mesh.epsilon, scale/4)/(1+variation/pi))
+                if bound <= local or len(path) == self.max_depth:
+                    break
+                half /= 2
+                bits = tuple(int(x >= c) for x, c in zip(p, center))
+                path += (bits[0] | bits[1]<<1 | bits[2]<<2,)
+                center = tuple(c+(half if bit else -half) for c, bit in zip(center, bits))
+        occupancy, sign = "unknown", None
+        if signed:
+            exact = self.exact(object_id, p)
+            occupancy, sign = exact["occupancy"], exact["signed_distance_estimate"]
+        return {"id": object_id, "revision": key[1], "distance_estimate": value,
+                "error_bound": bound, "tolerance_met": bound <= tolerance,
+                "local_target_met": bound <= local, "local_target": local, "path": path,
+                "occupancy": occupancy, "signed_distance_estimate": sign, "sign_certified": False}
+
+    def scan(self, object_id, *, tolerance=0.05, band=0.05, max_visits=4096, max_samples=512):
+        """Generate sparse, complexity-adaptive surface-band samples on demand.
+
+        Conservative distance bounds cull irrelevant cells. Explicit truncation
+        reports an incomplete scan. Samples are spatial measurements, not mesh vertices.
+        """
+        if (not isfinite(tolerance) or tolerance <= 0 or not isfinite(band) or band < 0
+                or type(max_visits) is not int or not 1 <= max_visits <= 65536
+                or type(max_samples) is not int or not 1 <= max_samples <= 4096):
+            raise ValueError("Invalid scan budget")
+        key, mesh = self._mesh(object_id)
+        lo, hi = mesh.bounds
+        center = tuple((a+b)/2 for a, b in zip(lo, hi))
+        half = max(max(b-a for a, b in zip(lo, hi))/2, mesh.epsilon)
+        stack = [((), center, half)]
+        rows, visited = [], 0
+        while stack and visited < max_visits and len(rows) < max_samples:
+            path, center, half = stack.pop()
+            value, variation, scale = self._sample((*key, path), mesh, center)
+            visited += 1
+            bound = sqrt(3)*half
+            if value-bound > band:
+                continue
+            local = min(tolerance, max(mesh.epsilon, scale/4)/(1+variation/pi))
+            if bound <= local or len(path) == self.max_depth:
+                rows.append({"xyz": center, "distance_estimate": value, "error_bound": bound,
+                             "path": path, "spacing": 2*half, "target_met": bound <= local})
+                continue
+            child_half = half/2
+            for child in reversed(range(8)):
+                child_center = tuple(c+(child_half if child & (1<<i) else -child_half)
+                                     for i, c in enumerate(center))
+                stack.append((path+(child,), child_center, child_half))
+        return {"id": object_id, "revision": key[1], "samples": rows, "visited": visited,
+                "truncated": bool(stack), "root_covers_object_bounds": True,
+                "scope": "object bounding cube, not the exterior beyond it"}
+
+    def add_reference(self, payload, *, reference_id=None):
+        """Store optional evidence separately; it never edits accepted geometry."""
+        reference_id = reference_id or str(uuid4())
+        with self.db:
+            self.db.execute("INSERT INTO references_evidence VALUES (?, ?)",
+                            (reference_id, json.dumps(payload, allow_nan=False)))
+        return reference_id
+
+    def references(self):
+        return [{"id": i, "evidence": json.loads(p)} for i, p in
+                self.db.execute("SELECT id, payload FROM references_evidence")]
+
+    def stats(self):
+        return {"cached_cells": len(self.cells), "resident_meshes": len(self.meshes),
+                "cell_limit": self.max_cells, "mesh_limit": self.max_meshes,
+                "estimated_cell_bytes": self.cell_bytes, "estimated_mesh_bytes": self.mesh_bytes,
+                "cell_byte_budget": self.max_cell_bytes, "mesh_byte_budget": self.max_mesh_bytes,
+                "hits": self.hits, "misses": self.misses, "evictions": self.evictions}
+
+    def export(self, path):
+        payload = {"schema": 1, "frame": "world_xyz", "objects": [
+            dict(o, **self.geometry(o["id"])) for o in self.objects()]}
+        Path(path).write_text(json.dumps(payload, allow_nan=False), encoding="utf-8")
