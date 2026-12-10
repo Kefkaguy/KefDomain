@@ -188,7 +188,7 @@ def run(args):
                     summaries = [{"id": name, "bounds": row["evaluated"]["bounds"],
                                   "triangles": row["evaluated"]["triangles"],
                                   "closed": row["evaluated"]["closed_oriented"],
-                                  "materials": len(row["materials"])}
+                                  "assigned_colors": row.get("assigned_colors", [])[:6]}
                                  for name, row in scene.items() if row["type"] == "MESH"][:48]
                     prompt = (f"Goal: {args.goal}\nAccepted revision: {tx.revision}\n"
                               "Use the object names in Objects for geometry and spatial tools. "
@@ -240,7 +240,7 @@ def run(args):
                         else:
                             prompt += (
                                 f"Construction plan: {bounded(plan.snapshot(), 9500)}\n"
-                                "Work on the active task and change only its listed object names. "
+                                "Work on the active task and change only the names in active_objects. "
                                 "A successful geometry edit automatically checks the active task. "
                                 "Use {action:'verify',revision,task:'task ID'} to check it without editing. "
                                 "Use the latest active task. After all tasks, request finish. "
@@ -330,7 +330,7 @@ def run(args):
                                     report.update(status="passed_visual_review" if review["verdict"] == "pass"
                                                   else "visual_review_unresolved", reason=review["reason"])
                                     break
-                                plan.reopen(repair)
+                                plan.reopen(repair, targets, before)
                                 feedback = review
                             else:
                                 if plan:

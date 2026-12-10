@@ -51,6 +51,8 @@ class ConstructionPlan:
                     raise ValueError(f"{name}: contact requires two known, distinct objects")
             earlier.add(name)
         self.completed = {}
+        self.repair_scopes = {}
+        self.repair_revisions = {}
 
     @property
     def active(self):
@@ -59,20 +61,24 @@ class ConstructionPlan:
     def snapshot(self):
         active = self.active
         return {"tasks": self.tasks, "completed": self.completed,
-                "active": active["id"] if active else None}
+                "active": active["id"] if active else None,
+                "active_objects": self.allowed(active) if active else []}
+
+    def allowed(self, task):
+        return self.repair_scopes.get(task["id"], task["objects"])
 
     def check_scope(self, proposal):
         task = self.active
         if task is None:
             raise ValueError("All planned tasks are verified. Request finish for review.")
-        allowed = set(task["objects"])
+        allowed = set(self.allowed(task))
         for step in proposal["operations"]:
             op, params = step["op"], step["params"]
             if op == "surface_query":
                 continue
             target = params["id"] if op in CREATES else params["target"]
             if target not in allowed:
-                raise ValueError(f"{task['id']} may change only {', '.join(task['objects'])}; got {target}")
+                raise ValueError(f"{task['id']} may change only {', '.join(self.allowed(task))}; got {target}")
 
     def check(self, task, scene, world):
         failures = []
@@ -88,7 +94,7 @@ class ConstructionPlan:
                 not geometry["closed_oriented"] or (geometry["signed_volume"] or 0) <= 0
             ):
                 failures.append(f"{name}: expected a closed outward-oriented mesh")
-            if name in task.get("material", []) and not row["materials"]:
+            if name in task.get("material", []) and not row.get("assigned_colors", row["materials"]):
                 failures.append(f"{name}: missing material")
         if not failures and task.get("contact"):
             ids = {obj["metadata"].get("native_id"): obj["id"] for obj in world.objects()}
@@ -108,6 +114,9 @@ class ConstructionPlan:
         task = self.active
         if task is None or proposal["revision"] != revision or proposal["task"] != task["id"]:
             raise ValueError("Verify the active task at the current revision")
+        if revision <= self.repair_revisions.get(task["id"], -1):
+            return {"status": "rejected", "task": task["id"],
+                    "failures": ["The review reopened this task. An accepted edit is required."]}
         failures = self.check(task, scene, world)
         if not task["objects"]:
             earlier = {row["id"]: row for row in self.tasks}
@@ -115,6 +124,8 @@ class ConstructionPlan:
                 failures.extend(self.check(earlier[task_id], scene, world))
         if not failures:
             self.completed[task["id"]] = revision
+            self.repair_scopes.pop(task["id"], None)
+            self.repair_revisions.pop(task["id"], None)
         return {"status": "rejected" if failures else "verified",
                 "task": task["id"], "failures": failures}
 
@@ -123,6 +134,11 @@ class ConstructionPlan:
         return {task["id"]: failures for task in self.tasks
                 if (failures := self.check(task, scene, world))}
 
-    def reopen(self, tasks):
+    def reopen(self, tasks, targets=None, revision=-1):
         for task_id in tasks:
             self.completed.pop(task_id, None)
+        if targets:
+            for task in self.tasks:
+                if task["id"] in tasks:
+                    self.repair_scopes[task["id"]] = [name for name in task["objects"] if name in targets]
+                    self.repair_revisions[task["id"]] = revision
