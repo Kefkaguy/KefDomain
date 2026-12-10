@@ -21,7 +21,7 @@ def write(path, data):
     path.write_text(json.dumps(data, allow_nan=False, indent=2), encoding="utf-8")
 
 
-def camera_settings(scene_report):
+def camera_settings(scene_report, direction=(3., -4., 2.8)):
     boxes = [o["evaluated"]["bounds"] for o in scene_report["objects"].values()
              if o["type"] == "MESH" and not o["hidden"] and o["evaluated"]["bounds"]]
     if not boxes:
@@ -30,7 +30,7 @@ def camera_settings(scene_report):
         low = Vector(tuple(min(box[0][i] for box in boxes) for i in range(3)))
         high = Vector(tuple(max(box[1][i] for box in boxes) for i in range(3)))
         center, radius = (low + high) / 2, max((high - low).length / 2, .0001)
-    position = center + Vector((3., -4., 2.8)).normalized() * 3 * radius
+    position = center + Vector(direction).normalized() * 3 * radius
     rotation = (center - position).to_track_quat("-Z", "Y")
     return {"position": list(position), "rotation": list(rotation), "scale": 2.25 * radius,
             "clip_start": max(.000001, radius / 100), "clip_end": radius * 8,
@@ -40,18 +40,26 @@ def camera_settings(scene_report):
 def preview(calibration, path):
     scene = bpy.context.scene
     camera = bpy.data.cameras.new("KefDomain Preview")
-    camera.type, camera.ortho_scale = "ORTHO", calibration["scale"]
-    camera.clip_start, camera.clip_end = calibration["clip_start"], calibration["clip_end"]
     obj = bpy.data.objects.new("KefDomain Preview", camera)
     scene.collection.objects.link(obj)
-    obj.location = calibration["position"]
-    obj.rotation_mode = "QUATERNION"
-    obj.rotation_quaternion = calibration["rotation"]
     scene.camera = obj
     scene.render.engine = "BLENDER_WORKBENCH"
     scene.render.resolution_x = scene.render.resolution_y = SIZE
     scene.render.resolution_percentage = 100
     scene.render.pixel_aspect_x = scene.render.pixel_aspect_y = 1
+    if calibration.get("projection") == "orthographic":
+        camera.type, camera.ortho_scale = "ORTHO", calibration["scale"]
+        camera.clip_start, camera.clip_end = calibration["clip_start"], calibration["clip_end"]
+        obj.location = calibration["position"]
+        obj.rotation_mode = "QUATERNION"
+        obj.rotation_quaternion = calibration["rotation"]
+    else:
+        from src.reference_blender import perspective
+
+        perspective(calibration, obj, scene)
+        scene.render.resolution_x = calibration["width"]
+        scene.render.resolution_y = calibration["height"]
+        scene.view_settings.view_transform = "Standard"
     scene.render.use_border = scene.render.use_compositing = scene.render.use_sequencer = False
     scene.render.use_multiview = False
     scene.render.film_transparent = False
@@ -60,6 +68,22 @@ def preview(calibration, path):
     scene.display.shading.color_type = "MATERIAL"
     scene.display.shading.light = "STUDIO"
     scene.display.shading.show_cavity = True
+    if "background_rgb" in calibration:
+        rgb = [v / 255 for v in calibration["background_rgb"]]
+        scene.display.shading.background_type = "WORLD"
+        scene.world.color = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in rgb]
+    if calibration.get("surface_texture"):
+        scene.display.shading.color_type = "TEXTURE"
+        scene.display.shading.light = "FLAT"
+        scene.display.shading.show_cavity = False
+        scene.display.shading.show_shadows = False
+        for screen in bpy.data.screens:
+            for area in screen.areas:
+                if area.type == "VIEW_3D":
+                    space = area.spaces.active
+                    space.shading.color_type = "TEXTURE"
+                    space.shading.light = "FLAT"
+                    space.region_3d.view_perspective = "CAMERA"
     scene.render.filepath = str(path)
     if bpy.ops.render.render(write_still=True) != {"FINISHED"} or not path.is_file():
         raise RuntimeError("Required preview render was not written")
@@ -103,7 +127,7 @@ def execute(job, directory):
     index = None
     completed = []
     try:
-        if job["mode"] == "seed":
+        if job["mode"] in {"seed", "reconstruct"}:
             seed_scene()
         before, previous = collect()
         if job["mode"] == "ground":
@@ -137,9 +161,38 @@ def execute(job, directory):
             if affected and not changes:
                 raise Rejected("no_change", "Batch did not produce a measured change")
         camera = camera_settings(after)
+        if job["mode"] in {"reconstruct", "reference_baseline"}:
+            from src.reference_blender import assemble, ray_measure
+
+            ids = job["ids"]
+            if job["mode"] == "reconstruct":
+                spec = job["spec"]
+                assemble(spec)
+                after, current = collect()
+                changes = enforce(before, after, previous, current, {}, set(current))
+                if spec.get("orthogonal_parts"):
+                    for name in ids:
+                        part = after["objects"][name]["evaluated"]
+                        if (not part["closed_oriented"] or not part["signed_volume"]
+                                or part["signed_volume"] <= 0 or part["components"] != 1):
+                            raise Rejected("open_solid", f"{name} is not one outward closed solid")
+                if spec.get("whole_scene_volumes"):
+                    for obj in spec["objects"]:
+                        part = after["objects"][obj["id"]]["evaluated"]
+                        if not part["closed_oriented"] or not (part["signed_volume"] or 0) > 0:
+                            raise Rejected("open_solid", f"{obj['id']} is not outward closed geometry")
+                camera = spec["camera"]
+            ray_measure(directory / "visibility.npz", camera, ids, after, current)
+        if job["mode"] == "reconstruct":
+            preview(camera, directory / "preview.png")
         if bpy.ops.wm.save_as_mainfile(filepath=str(directory / "scene.blend")) != {"FINISHED"}:
             raise RuntimeError("Candidate checkpoint was not saved")
-        preview(camera, directory / "preview.png")
+        if job["mode"] != "reconstruct":
+            preview(camera, directory / "preview.png")
+        elif job["spec"].get("orthogonal_parts"):
+            preview(camera_settings(after, (-3., 4., -2.)), directory / "alternate.png")
+        elif job["spec"].get("whole_scene_volumes"):
+            preview(camera_settings(after, (4., -.5, 2.)), directory / "alternate.png")
         write(path, {"status": "accepted", "scene": after, "camera": camera,
                      "operations": completed, "changes": changes})
     except (ValueError, RuntimeError, OverflowError) as exc:

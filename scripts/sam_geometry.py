@@ -1,4 +1,4 @@
-"""SAM2 point or SAM3 concept segmentation on the exact MoGe image."""
+"""SAM2 point or box segmentation and SAM3 concepts on the aligned MoGe image."""
 
 import argparse
 import hashlib
@@ -19,16 +19,21 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def observe_sam(python, image, maps, inventory, output, timeout, *, backend="sam2", points=None):
+def observe_sam(python, image, maps, inventory, output, timeout, *, backend="sam2", points=None,
+                boxes=None, crop=None):
     output = Path(output).resolve()
     output.mkdir()
     inventory_path = output / "inventory.json"
-    inventory_path.write_text(json.dumps({"concepts": inventory, "instance_points": points or {}},
-                                         indent=2), encoding="utf-8")
+    prompts = {"concepts": inventory, "instance_points": points or {}}
+    if boxes:
+        prompts["instance_boxes"] = boxes
+    inventory_path.write_text(json.dumps(prompts, indent=2), encoding="utf-8")
     command = [str(Path(python).resolve(strict=True)), "-u", str(Path(__file__).resolve()),
                "--image", str(image), "--maps", str(maps), "--inventory", str(inventory_path),
                "--output", str(output), "--backend", backend,
                "--checkpoint", os.getenv("KEFDOMAIN_SAM_CHECKPOINT") or MODELS[backend]]
+    if crop is not None:
+        command.extend(["--crop", *map(str, crop)])
     with (output / "sam.log").open("wb") as log:
         subprocess.run(command, check=True, timeout=timeout, stdout=log, stderr=subprocess.STDOUT)
     graph = json.loads((output / "scene_graph.json").read_text(encoding="utf-8"))
@@ -40,6 +45,21 @@ def observe_sam(python, image, maps, inventory, output, timeout, *, backend="sam
     return graph
 
 
+def expand_mask(mask, image_size, crop):
+    """Put a detection from a crop back into the original MoGe pixel frame."""
+    import numpy as np
+
+    width, height = image_size
+    left, top, right, bottom = crop
+    if mask.shape != (bottom - top, right - left):
+        raise ValueError(f"Unexpected SAM mask shape {mask.shape}")
+    if crop == (0, 0, width, height):
+        return mask
+    full = np.zeros((height, width), dtype=bool)
+    full[top:bottom, left:right] = mask
+    return full
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("image", "maps", "inventory", "output"):
@@ -47,9 +67,13 @@ def main():
     parser.add_argument("--backend", choices=tuple(MODELS), default="sam2")
     parser.add_argument("--checkpoint")
     parser.add_argument("--threshold", type=float, default=.5)
+    parser.add_argument("--crop", nargs=4, type=int, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"),
+                        help="SAM3 crop in the aligned MoGe image; output masks retain full image size.")
     args = parser.parse_args()
     if not 0 < args.threshold <= 1:
         parser.error("Threshold must be in (0, 1]")
+    if args.crop and args.backend != "sam3":
+        parser.error("Crop inference is available for SAM3")
     import numpy as np
     import torch
     from PIL import Image
@@ -68,16 +92,21 @@ def main():
         maps = {key: data[key] for key in data.files}
     if not np.array_equal(np.asarray(image), maps["rgb"]):
         raise ValueError("SAM image must exactly match MoGe RGB pixels")
+    crop = tuple(args.crop) if args.crop else (0, 0, image.width, image.height)
+    left, top, right, bottom = crop
+    if not (0 <= left < right <= image.width and 0 <= top < bottom <= image.height):
+        raise ValueError("Crop must be a nonempty rectangle inside the aligned image")
     torch.cuda.reset_peak_memory_stats()
     if args.backend == "sam3":
         from transformers import Sam3Model, Sam3Processor
 
         processor = Sam3Processor.from_pretrained(checkpoint)
         model = Sam3Model.from_pretrained(checkpoint).to("cuda").eval()
+        model_image = image.crop(crop) if args.crop else image
         detections = []
         concept_results = []
         for concept in concepts:
-            inputs = processor(images=image, text=concept["label"], return_tensors="pt").to("cuda")
+            inputs = processor(images=model_image, text=concept["label"], return_tensors="pt").to("cuda")
             with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16,
                                                         enabled=torch.cuda.is_bf16_supported()):
                 outputs = model(**inputs)
@@ -89,9 +118,7 @@ def main():
             concept_results.append({"label": concept["label"], "detections": len(scores)})
             print(f"{concept['label']}: {len(scores)} masks", flush=True)
             for i in np.argsort(-scores)[:MAX_INSTANCES]:
-                mask = np.asarray(masks[i], dtype=bool)
-                if mask.shape != (image.height, image.width):
-                    raise ValueError(f"Unexpected SAM mask shape {mask.shape}")
+                mask = expand_mask(np.asarray(masks[i], dtype=bool), image.size, crop)
                 detections.append({**concept, "score": float(scores[i]), "mask": mask})
             del inputs, outputs, result, masks, scores
     else:
@@ -101,9 +128,17 @@ def main():
         model = Sam2Model.from_pretrained(checkpoint, use_safetensors=True).to("cuda").eval()
         detections, concept_results = [], []
         point_map = inventory.get("instance_points", {})
+        box_map = inventory.get("instance_boxes", {})
         for concept in concepts:
             label = concept["label"]
             points = point_map.get(label, [])
+            boxes = box_map.get(label, [])
+            if (not isinstance(boxes, list) or len(boxes) > MAX_INSTANCES
+                    or any(not isinstance(b, list) or len(b) != 4
+                           or any(type(n) is not int for n in b)
+                           or not (0 <= b[0] < b[2] <= image.width and 0 <= b[1] < b[3] <= image.height)
+                           for b in boxes)):
+                raise ValueError(f"Invalid grounded box list for {label}")
             if not isinstance(points, list) or len(points) > MAX_INSTANCES:
                 raise ValueError(f"Invalid grounded point list for {label}")
             if any(not isinstance(p, list) or len(p) != 2
@@ -111,35 +146,39 @@ def main():
                    or not (0 <= p[0] < image.width and 0 <= p[1] < image.height)
                    for p in points):
                 raise ValueError(f"Invalid point coordinate for {label}")
+            if points and boxes:
+                raise ValueError(f"Use one SAM2 prompt type for {label}")
             count = 0
             # Each positive point is a separate object prompt, never one combined mask.
             # Small batches bound full-resolution mask memory.
-            for start_idx in range(0, len(points), 8):
-                batch = points[start_idx:start_idx + 8]
-                inputs = processor(images=image, input_points=[[ [p] for p in batch ]],
-                                   input_labels=[[[1] for _ in batch]], return_tensors="pt")
+            prompts = boxes or points
+            for start_idx in range(0, len(prompts), 8):
+                batch = prompts[start_idx:start_idx + 8]
+                kwargs = ({"input_boxes": [batch]} if boxes else
+                          {"input_points": [[[p] for p in batch]], "input_labels": [[[1] for _ in batch]]})
+                inputs = processor(images=image, return_tensors="pt", **kwargs)
                 sizes = inputs["original_sizes"].cpu()
                 inputs = inputs.to("cuda")
                 with torch.inference_mode():
                     outputs = model(**inputs, multimask_output=True)
                 masks = processor.post_process_masks(outputs.pred_masks.detach().cpu(), sizes)[0]
                 scores = outputs.iou_scores[0].detach().float().cpu().numpy()
-                for i, (x, y) in enumerate(batch):
+                for i, prompt in enumerate(batch):
                     for j in np.argsort(-scores[i]):
                         score = float(scores[i, j])
                         mask = np.asarray(masks[i, j], dtype=bool)
                         if (mask.shape == (image.height, image.width)
                                 and np.isfinite(score) and score >= args.threshold
-                                and mask[y, x]):
+                                and prompt_matches(mask, prompt)):
                             detections.append({**concept, "score": min(1., score), "mask": mask})
                             count += 1
                             break
                 del inputs, outputs, masks, scores
-            concept_results.append({"label": label, "prompt_points": len(points),
-                                    "detections": count})
-            print(f"{label}: {count}/{len(points)} accepted point masks", flush=True)
+            kind = "boxes" if boxes else "points"
+            concept_results.append({"label": label, f"prompt_{kind}": len(prompts), "detections": count})
+            print(f"{label}: {count}/{len(prompts)} accepted masks from {kind}", flush=True)
         if not detections:
-            raise RuntimeError("SAM2 produced no eligible point-guided masks")
+            raise RuntimeError("SAM2 produced no eligible guided masks")
     graph, masks = fuse_instances(maps, detections)
     args.output.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(args.output / "object_masks.npz", masks=masks,
@@ -157,9 +196,20 @@ def main():
                  raw_detection_count=len(detections), concepts=concept_results,
                  peak_reserved_gib=torch.cuda.max_memory_reserved() / 2**30,
                  runtime_seconds=perf_counter() - start)
+    if args.crop:
+        graph["crop_xyxy_exclusive"] = list(crop)
     (args.output / "scene_graph.json").write_text(json.dumps(graph, indent=2, allow_nan=False),
                                                  encoding="utf-8")
     print(f"SAM/MoGe fusion: {len(graph['instances'])} instances", flush=True)
+
+
+def prompt_matches(mask, prompt):
+    if len(prompt) == 2:
+        x, y = prompt
+        return mask[y, x]
+    x0, y0, x1, y1 = prompt
+    inside = mask[y0:y1, x0:x1].sum()
+    return inside >= 8 and inside >= .65 * mask.sum()
 
 
 if __name__ == "__main__":
