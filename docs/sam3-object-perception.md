@@ -157,17 +157,25 @@ and `--replay-solid-plan` pointing to the previous `solid_plan.json`.
 
 ## Build the whole visible scene
 
-`--whole-scene` runs MoGe, the pinned Molmo inventory, and SAM 2 before building
-separate closed volumes. It includes detached foreground components, uses
-sampled material colors, and saves an alternate-angle preview. Parts are convex
-approximations of visible depth and inferred thickness. Unseen features are
-uncertain. The original image is not projected as a texture.
+`--whole-scene` runs MoGe, the pinned Molmo inventory, and SAM 2, then asks the
+vision model to assign observed masks to editable parts and groups. The fitter
+uses the declared interfaces to align related parts. Blender checks each closed
+part, its group, and the evaluated contact gap at every declared interface before
+accepting a scene. The report gives part overlap and reference-view foreground
+overlap separately from the assembly checks. Hidden geometry remains inferred.
+When the model identifies a visible branching network, faceted clusters, or a
+curved supporting surface, the fitter uses the mask centerline and depth,
+separate lobe samples, or a measured height surface respectively. The report
+records inferred connections between branches, foliage, and the support.
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/reconstruct_reference.py --whole-scene `
   --reference $reference --moge-python $mogePython --trust-remote-code `
-  --perception-cache $hfCache --blender $blender --output $out
+  --perception-cache $hfCache --server-model $model --blender $blender --output $out
 ```
 
 For a faster rebuild, replace `--reference`, `--moge-python`,
 `--trust-remote-code`, and `--perception-cache` with `--evidence $earlierRun`.
+Add `--assembly-plan $savedPlan` to replay the model's plan with matching
+evidence and omit `--server-model`. `--scene-volumes` retains the independent
+mask hulls as a diagnostic comparison.

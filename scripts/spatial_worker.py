@@ -122,10 +122,50 @@ def seed_scene():
         bpy.data.objects.remove(obj, do_unlink=True)
 
 
+def assembly_checks(spec, after, meshes):
+    trees = {name: surface(pair[1]) for name, pair in meshes.items()}
+    groups = {}
+    for row in spec["objects"]:
+        name = row["id"]
+        info = after["objects"][name]
+        shape = info["evaluated"]
+        if (info["parent"] != "Assembly " + row["group"] or not shape["closed_oriented"]
+                or (shape["signed_volume"] or 0) <= 0 or shape["components"] != 1):
+            raise Rejected("assembly_part", f"{name} is not one closed solid in its group: "
+                           f"{shape['components']} components, {shape['boundary_edges']} boundary edges, "
+                           f"{shape['nonmanifold_edges']} non-manifold edges, volume {shape['signed_volume']}")
+        groups.setdefault(row["group"], []).append(name)
+
+    def probes(mesh):
+        yield from (Vector(p) for p in mesh.points)
+        yield from (sum((Vector(mesh.points[i]) for i in face), Vector((0, 0, 0))) / len(face)
+                    for face in mesh.faces)
+
+    measured = []
+    for link in spec["interfaces"]:
+        a, b = link["a"], link["b"]
+        gaps = [trees[target].find_nearest(p)[3] for name, target in ((a, b), (b, a))
+                for p in probes(meshes[name][1])]
+        gap = 0. if trees[a].overlap(trees[b]) else min(gaps, default=float("inf"))
+        bounds_a, bounds_b = (meshes[key][1].bounds for key in (a, b))
+        za, zb = ((box[0][2] + box[1][2]) / 2 for box in (bounds_a, bounds_b))
+        side = link["kind"]
+        orientation = not ((side == "above" and za < zb) or (side == "below" and za > zb))
+        valid_inset = True
+        if side == "embed" and "interface_axis" in link:
+            valid_inset = all(bounds_b[0][i] - .003 <= bounds_a[0][i] <= bounds_a[1][i] <= bounds_b[1][i] + .003
+                              for i in range(3) if i != link["interface_axis"])
+        measured.append({**link, "surface_gap": float(gap), "orientation_passed": orientation,
+                         **({"inset_within_support": valid_inset} if side == "embed" else {}),
+                         "passed": bool(gap <= .018 and orientation and valid_inset)})
+    return {"groups": groups, "interfaces": measured, "passed": all(row["passed"] for row in measured)}
+
+
 def execute(job, directory):
     path = directory / "result.json"
     index = None
     completed = []
+    assembly = None
     try:
         if job["mode"] in {"seed", "reconstruct"}:
             seed_scene()
@@ -169,7 +209,7 @@ def execute(job, directory):
                 spec = job["spec"]
                 assemble(spec)
                 after, current = collect()
-                changes = enforce(before, after, previous, current, {}, set(current))
+                changes = enforce(before, after, previous, current, {}, set(after["objects"]))
                 if spec.get("orthogonal_parts"):
                     for name in ids:
                         part = after["objects"][name]["evaluated"]
@@ -181,6 +221,12 @@ def execute(job, directory):
                         part = after["objects"][obj["id"]]["evaluated"]
                         if not part["closed_oriented"] or not (part["signed_volume"] or 0) > 0:
                             raise Rejected("open_solid", f"{obj['id']} is not outward closed geometry")
+                if spec.get("semantic_assembly"):
+                    assembly = assembly_checks(spec, after, current)
+                    failures = [link for link in assembly["interfaces"] if not link["passed"]]
+                    if failures:
+                        pairs = ", ".join(f"{link['a']} / {link['b']} ({link['surface_gap']:.3f})" for link in failures)
+                        raise Rejected("assembly_contact", f"Unresolved assembly interfaces: {pairs}")
                 camera = spec["camera"]
             ray_measure(directory / "visibility.npz", camera, ids, after, current)
         if job["mode"] == "reconstruct":
@@ -191,14 +237,14 @@ def execute(job, directory):
             preview(camera, directory / "preview.png")
         elif job["spec"].get("orthogonal_parts"):
             preview(camera_settings(after, (-3., 4., -2.)), directory / "alternate.png")
-        elif job["spec"].get("whole_scene_volumes"):
+        elif job["spec"].get("whole_scene_volumes") or job["spec"].get("semantic_assembly"):
             preview(camera_settings(after, (4., -.5, 2.)), directory / "alternate.png")
         write(path, {"status": "accepted", "scene": after, "camera": camera,
-                     "operations": completed, "changes": changes})
+                     "operations": completed, "changes": changes, **({"assembly": assembly} if assembly else {})})
     except (ValueError, RuntimeError, OverflowError) as exc:
         write(path, {"status": "rejected", "code": getattr(exc, "code", "geometry_error"),
                      "detail": str(exc)[:700], "operation_index": index,
-                     "discarded_operations": completed})
+                     "discarded_operations": completed, **({"assembly": assembly} if assembly else {})})
 
 
 if __name__ == "__main__":

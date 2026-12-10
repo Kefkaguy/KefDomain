@@ -12,6 +12,7 @@ import numpy as np
 from direct_forest_revision import answer, ask
 from moge_geometry import observe_moge
 from PIL import Image
+from plan_reference_scene import plan_scene
 from sam_geometry import observe_sam
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.model_runtime import owned_server, server_command
 from src.molmo_inventory import observe_molmo_inventory
+from src.reference_assembly import build_spec, candidates
 from src.reference_reconstruction import interior, load_evidence, reconstruct
 from src.reference_scene import scene_spec
 from src.reference_solids import (
@@ -72,6 +74,8 @@ def compare(evidence, spec, directory, *, fixed_camera):
     with np.load(directory / "visibility.npz", allow_pickle=False) as data:
         labels, depth = data["labels"], data["depth"]
     ids = spec["requested_ids"]
+    if spec.get("semantic_assembly"):
+        return compare_assembly(evidence, spec, labels)
     if "orthogonal_parts" in spec or "whole_scene_volumes" in spec:
         # The MoGe evidence supplies a foreground mask, not labeled parts.
         ids = ["visible_surface"]
@@ -101,6 +105,22 @@ def compare(evidence, spec, directory, *, fixed_camera):
                                   f"depth_median_error_over_{units}": float(np.median(error)) if len(error) else None,
                                   f"depth_p90_error_over_{units}": float(np.percentile(error, 90)) if len(error) else None}
     return result
+
+
+def compare_assembly(evidence, spec, labels):
+    per_part = {}
+    positions = {key: index for index, key in enumerate(spec["requested_ids"], 1)}
+    for row in spec["objects"]:
+        references = [evidence.masks[key] for key in row["evidence_masks"] if key in evidence.masks]
+        if not references:
+            continue
+        target = np.logical_or.reduce(references) & evidence.valid
+        candidate = labels == positions[row["id"]]
+        per_part[row["id"]] = {"visible_mask_iou": iou(target, candidate),
+                               "reference_pixels": int(target.sum()), "rendered_pixels": int(candidate.sum())}
+    return {"reference_view_foreground_iou": iou(evidence.valid, labels > 0),
+            "observed_part_masks": per_part,
+            "scope": "Reference-view overlap only. Inspect assembly interfaces separately."}
 
 
 def infer_roles(run, output, executable, reasoning_model):
@@ -227,8 +247,9 @@ def main():
     roles.add_argument("--replay-role-plan", type=Path, help="Recheck a saved model role plan against the same evidence.")
     roles.add_argument("--visible-surface", action="store_true",
                        help="Mesh the visible MoGe surface and pack the reference texture.")
-    roles.add_argument("--scene-volumes", "--whole-scene", action="store_true",
-                       help="Build a scene of closed volumes from segmentation.")
+    roles.add_argument("--scene-volumes", action="store_true", help="Diagnostic reconstruction of independent mask hulls.")
+    roles.add_argument("--whole-scene", action="store_true", help="Plan and fit an editable semantic assembly.")
+    parser.add_argument("--assembly-plan", type=Path, help="Reuse a model assembly plan with matching evidence.")
     roles.add_argument("--solids", action="store_true", help="Infer and verify closed rectilinear parts.")
     parser.add_argument("--replay-solid-plan", type=Path, help="Rerun a saved model plan against the same evidence.")
     parser.add_argument("--server-exe", default="llama-server")
@@ -242,17 +263,21 @@ def main():
     args = parser.parse_args()
     if args.replay_solid_plan and (not args.solids or args.reference):
         parser.error("--replay-solid-plan requires --solids with saved --evidence")
-    requires_model = args.infer_roles or (args.solids and not args.replay_solid_plan)
+    if args.assembly_plan and (not args.whole_scene or args.reference):
+        parser.error("--assembly-plan requires --whole-scene and saved --evidence")
+    requires_model = args.infer_roles or (args.solids and not args.replay_solid_plan) or (
+        args.whole_scene and not args.assembly_plan)
     if (requires_model and not args.server_model) or (
-        (args.infer_roles or args.solids or args.replay_role_plan) and (args.region or args.tree)
+        (args.infer_roles or args.solids or args.replay_role_plan or args.whole_scene) and (args.region or args.tree)
     ):
         parser.error("Model-selected reconstruction requires --server-model and no manual part selection")
     if args.visible_surface and (args.region or args.tree or args.compare_original):
         parser.error("--visible-surface uses MoGe evidence alone")
-    if args.reference and (not (args.visible_surface or args.solids or args.infer_roles or args.scene_volumes)
+    if args.reference and (not (args.visible_surface or args.solids or args.infer_roles or args.scene_volumes
+                                or args.whole_scene)
                            or not args.moge_python):
         parser.error("--reference requires a reconstruction mode and --moge-python")
-    if args.reference and (args.infer_roles or args.scene_volumes) and not args.trust_remote_code:
+    if args.reference and (args.infer_roles or args.scene_volumes or args.whole_scene) and not args.trust_remote_code:
         parser.error("Fresh role inference requires --trust-remote-code for the pinned Molmo worker")
     try:
         blender = shutil.which(args.blender)
@@ -268,7 +293,7 @@ def main():
                 os.environ["HF_HOME"] = str(args.perception_cache.resolve(strict=True))
             try:
                 observe_moge(python, reference, output, 900)
-                if args.infer_roles or args.scene_volumes:
+                if args.infer_roles or args.scene_volumes or args.whole_scene:
                     image = output / "moge/input.png"
                     goal = ("Reconstruct the entire visible scene, including small separate objects and "
                             "surface regions. Ignore the background.")
@@ -300,6 +325,23 @@ def main():
         elif args.scene_volumes:
             graph = json.loads((run / "sam/scene_graph.json").read_text(encoding="utf-8"))
             spec = scene_spec(evidence, graph)
+        elif args.whole_scene:
+            graph = json.loads((run / "sam/scene_graph.json").read_text(encoding="utf-8"))
+            if args.assembly_plan:
+                saved = json.loads(args.assembly_plan.read_text(encoding="utf-8"))
+                if saved.get("evidence") != evidence.provenance:
+                    raise ValueError("Assembly plan was generated from different image, masks, or depth")
+                plan = saved["plan"]
+                write_json(output / "assembly_plan.json", saved)
+            else:
+                executable = shutil.which(args.server_exe)
+                if not executable:
+                    raise ValueError("Specify the llama-server executable with --server-exe")
+                plan = plan_scene(run, evidence, graph, output, executable, args.server_model)
+            candidate_masks, _ = candidates(evidence, graph)
+            evidence.masks.update(candidate_masks)
+            with np.load(run / "moge/geometry.npz", allow_pickle=False) as maps:
+                spec = build_spec(evidence, graph, maps["normal"], plan)
         elif args.infer_roles or args.solids:
             reasoning_exe = shutil.which(args.server_exe)
             if requires_model and not reasoning_exe:
@@ -323,7 +365,8 @@ def main():
         directory = Path(model["directory"])
         metrics = compare(evidence, spec, directory, fixed_camera=True)
         tx.commit(model, 1)
-        representation = ("closed_scene_volumes" if args.scene_volumes else "closed_solids" if args.solids
+        representation = ("semantic_assembly" if args.whole_scene else
+                          "closed_scene_volumes" if args.scene_volumes else "closed_solids" if args.solids
                           else "open_visible_surface" if args.visible_surface else "fitted_objects")
         report = {"status": "reconstructed", "representation": representation,
                   "scene": str(tx.accepted["file"].relative_to(output)),
@@ -336,6 +379,11 @@ def main():
             report["contact_groups"] = contact_groups(spec["objects"])
         if args.scene_volumes:
             report["alternate_preview"] = str((directory / "alternate.png").relative_to(output))
+        if args.whole_scene:
+            report["assembly"] = model["assembly"]
+            report["alternate_preview"] = str((directory / "alternate.png").relative_to(output))
+            report["recovered_standalones"] = spec["recovered_standalones"]
+            report["inferred_detail_links"] = spec["inferred_detail_links"]
         if "role_corrections" in spec:
             report["role_corrections"] = spec["role_corrections"]
         report_path = output / "reconstruction_report.json"
