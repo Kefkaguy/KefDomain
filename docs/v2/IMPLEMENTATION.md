@@ -39,4 +39,21 @@ The agent can request spatial measurements/scans, then issue existing typed geom
 
 ## Validation and remaining gates
 
-New standalone tests exercise mesh queries, uncertainty, persistence, revisions, cache budgets and sparse sampling. Blender adapter, GPU inference, full V1 regression suite and model-agent quality must be tested on the target environment. Python BVH and winding are correctness-first; winding can be expensive, especially for dense meshes. Native C++/OpenVDB/Rust integration, hard process memory controls, comprehensive multi-view artistic evaluation, independent correction diagnosis, advanced browser authoring, live platform synchronization, Roblox/Unity adapters and cross-provider benchmarks are not yet delivered. Do not advertise this as a finished cross-platform production engine. Measure before choosing a permanent acceleration backend.
+New standalone tests exercise mesh queries, uncertainty, persistence, revisions, cache budgets and sparse sampling. Blender adapter, GPU inference, full V1 regression suite and model-agent quality must be tested on the target environment. Python BVH and winding are correctness-first; winding can be expensive, especially for dense meshes. Production validation of the optional OpenVDB adapter, Rust integration, hard process memory controls, comprehensive multi-view artistic evaluation, independent correction diagnosis, advanced browser authoring, live platform synchronization, Roblox/Unity adapters and cross-provider benchmarks are not yet delivered. Do not advertise this as a finished cross-platform production engine. Measure before choosing a permanent acceleration backend.
+
+## Native geometry and optional OpenVDB
+
+Build the C++17 nearest-triangle BVH and winding backend with CMake:
+
+```powershell
+cmake -S native -B build/native -DCMAKE_BUILD_TYPE=Release
+cmake --build build/native --config Release
+$env:KEFDOMAIN_NATIVE_LIBRARY = (Resolve-Path build/native/Release/kefdomain_geometry.dll).Path
+python -m pytest -q tests/test_scene_world.py
+```
+
+Adjust the library path for single-config generators (the Linux output is libkefdomain_geometry.so). When unset, the Python implementation is used. A configured but invalid library fails explicitly. Native memory is included in the retained-cache estimate.
+
+For optional OpenVDB narrow-band SDF support, install a compatible OpenVDB development package and configure with `-DKEFDOMAIN_OPENVDB=ON` (and the package's CMake prefix/toolchain if needed). Set `KEFDOMAIN_OPENVDB_LIBRARY` to the resulting kefdomain_vdb shared library. The tool `vdb_probe` samples active voxels only; inactive values are reported unknown. `SceneWorld.export_vdb` exports a selected object's field. Grids are lazy and one is retained at a time; sleeping an object releases its grid. Preflight limits are conservative; they do not cap transient process RSS. OpenVDB is opt-in and not the default adaptive field. Its build/runtime remain unverified because the development dependency is absent in the test environment.
+
+The standalone suite passed with Python (7 passed, native parity skipped) and with the compiled native C++ backend (8 passed). OpenVDB tests exercised only the disabled-backend path. Blender, GPU inference, full V1 regression and cross-platform validation remain pending.

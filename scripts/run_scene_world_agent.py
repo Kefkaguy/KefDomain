@@ -169,7 +169,7 @@ def run(args):
                                 report["reason"] = proposal["reason"]
                                 break
                             feedback = tx.execute(proposal, reference)
-                    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                    except (ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc:
                         feedback = {"status": "rejected", "detail": str(exc)}
                     if tx.revision != before:
                         sync(tx, database, str(output))

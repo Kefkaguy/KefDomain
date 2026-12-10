@@ -2,6 +2,7 @@
 from collections import defaultdict
 from heapq import heappop, heappush
 from math import acos, atan2, dist, isfinite, pi, sqrt
+import os
 
 
 def xyz(p):
@@ -109,7 +110,19 @@ class TriangleMesh:
                         angle = acos(max(-1., min(1., dot(self.normals[i], self.normals[j]))))
                         self.variation[i] = max(self.variation[i], angle)
         self.nodes = []
-        self.root = self._build(tuple(range(len(self.triangles))))
+        self.native = None
+        library = os.environ.get("KEFDOMAIN_NATIVE_LIBRARY")
+        if library:
+            from src.native_geometry import NativeMesh
+
+            self.native = NativeMesh(library, self.vertices, self.triangles)
+            self.root = None
+        else:
+            self.root = self._build(tuple(range(len(self.triangles))))
+
+    @property
+    def native_bytes(self):
+        return self.native.resident_bytes if self.native else 0
 
     def _build(self, ids):
         bb = bounds(p for i in ids for p in self.boxes[i])
@@ -126,6 +139,11 @@ class TriangleMesh:
 
     def nearest(self, point):
         p = xyz(point)
+        if self.native:
+            i, q, distance = self.native.nearest(p)
+            return {"distance": distance, "point": q, "normal": self.normals[i],
+                    "triangle": i, "normal_variation": self.variation[i],
+                    "feature_scale": self.feature[i]}
         best, found = float("inf"), None
         queue = [(box_distance2(p, self.bounds), self.root)]
         while queue:
@@ -137,7 +155,7 @@ class TriangleMesh:
                 q = closest(p, *(self.vertices[k] for k in self.triangles[i]))
                 delta = sub(p, q)
                 d2 = dot(delta, delta)
-                if d2 < best:
+                if d2 < best or (d2 == best and found is not None and i < found[0]):
                     best, found = d2, (i, q)
             if left is not None:
                 for child in (left, right):
@@ -157,13 +175,16 @@ class TriangleMesh:
             return "unknown"
         if box_distance2(point, self.bounds) > 0:
             return "outside"
-        total = 0.
-        for t in self.triangles:
-            a, b, c = (sub(self.vertices[i], point) for i in t)
-            la, lb, lc = length(a), length(b), length(c)
-            denominator = la*lb*lc+dot(a, b)*lc+dot(b, c)*la+dot(c, a)*lb
-            total += 2*atan2(dot(a, cross(b, c)), denominator)
-        winding = abs(total)/(4*pi)
+        if self.native:
+            winding = self.native.winding(point)
+        else:
+            total = 0.
+            for t in self.triangles:
+                a, b, c = (sub(self.vertices[i], point) for i in t)
+                la, lb, lc = length(a), length(b), length(c)
+                denominator = la*lb*lc+dot(a, b)*lc+dot(b, c)*la+dot(c, a)*lb
+                total += 2*atan2(dot(a, cross(b, c)), denominator)
+            winding = abs(total)/(4*pi)
         if winding < 1e-5:
             return "outside"
         if abs(winding-1) < 1e-5:

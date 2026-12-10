@@ -102,3 +102,42 @@ def test_reference_points(tmp_path):
     assert result["hidden_geometry"] == "unknown"
     with pytest.raises(KeyError):
         ref.points(object_id="missing")
+
+
+def test_optional_vdb(tmp_path):
+    import os
+
+    library = os.environ.get("KEFDOMAIN_OPENVDB_LIBRARY")
+    with SceneWorld(tmp_path / "vdb.db") as world:
+        ident = world.put_mesh("tetra", V, T)["id"]
+        if not library:
+            with pytest.raises(RuntimeError, match="not enabled"):
+                world.vdb_probe(ident, (.1, .1, .1))
+            return
+        probe = world.vdb_probe(ident, (.1, .1, .1), voxel=.05)
+        assert probe["source"] == "openvdb_level_set"
+        assert probe["active"] and probe["signed_distance_estimate"] < 0
+        path = tmp_path / "test.vdb"
+        world.export_vdb(ident, path)
+        assert path.stat().st_size > 0
+        world.sleep(ident)
+        assert world.stats()["vdb_bytes"] == 0
+
+
+def test_native_parity(monkeypatch):
+    import os
+
+    library = os.environ.get("KEFDOMAIN_NATIVE_LIBRARY")
+    if not library:
+        pytest.skip("Native backend not configured")
+    monkeypatch.delenv("KEFDOMAIN_NATIVE_LIBRARY")
+    reference = TriangleMesh(V, T)
+    monkeypatch.setenv("KEFDOMAIN_NATIVE_LIBRARY", library)
+    native = TriangleMesh(V, T)
+    assert native.native_bytes > 0
+    rng = random.Random(12)
+    for _ in range(100):
+        p = tuple(rng.uniform(-.5, 1.5) for _ in range(3))
+        a, b = reference.nearest(p), native.nearest(p)
+        assert a["distance"] == pytest.approx(b["distance"], abs=1e-12)
+        assert reference.occupancy(p, a["distance"]) == native.occupancy(p, b["distance"])

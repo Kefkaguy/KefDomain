@@ -15,6 +15,7 @@ class SpatialTools:
             "complexity": {"object_id": "string", "offset": "integer", "limit": "integer"},
             "relationships": {"object_id": "string", "limit": "integer"},
             "stats": {}, "sleep": {"object_id": "string"},
+            "vdb_probe": {"object_id": "string", "point": "XYZ", "voxel": "positive number"},
             "scan": {"object_id": "string", "tolerance": "positive number",
                      "band": "nonnegative number", "max_samples": "integer"},
         }
@@ -32,6 +33,8 @@ class SpatialTools:
             return self.world.query(args["object_id"], args["point"],
                                     tolerance=args.get("tolerance", 0.01),
                                     signed=args.get("signed", False))
+        if name == "vdb_probe":
+            return self.world.vdb_probe(args["object_id"], args["point"], voxel=args.get("voxel", .05))
         if name == "scan":
             return self.world.scan(args["object_id"], tolerance=args.get("tolerance", .05),
                                    band=args.get("band", .05),

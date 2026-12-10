@@ -1,5 +1,6 @@
 """Persistent scene registry and bounded, lazy mesh-backed spatial field."""
 import json
+import os
 import sqlite3
 import sys
 from collections import OrderedDict
@@ -33,17 +34,21 @@ def deep_size(value):
 
 class SceneWorld:
     def __init__(self, path, *, max_cells=8192, max_resident_meshes=4, max_depth=16,
-                 max_mesh_bytes=128*1024**2, max_cell_bytes=8*1024**2):
+                 max_mesh_bytes=128*1024**2, max_cell_bytes=8*1024**2, max_vdb_bytes=64*1024**2):
         if (type(max_cells) is not int or max_cells < 1
                 or type(max_resident_meshes) is not int or max_resident_meshes < 1
                 or type(max_depth) is not int or not 0 <= max_depth <= 24
                 or type(max_mesh_bytes) is not int or max_mesh_bytes < 1
-                or type(max_cell_bytes) is not int or max_cell_bytes < 1):
+                or type(max_cell_bytes) is not int or max_cell_bytes < 1
+                or type(max_vdb_bytes) is not int or max_vdb_bytes < 1):
             raise ValueError("Invalid resource limits")
         self.max_cells, self.max_meshes, self.max_depth = max_cells, max_resident_meshes, max_depth
         self.max_mesh_bytes, self.max_cell_bytes = max_mesh_bytes, max_cell_bytes
         self.mesh_sizes, self.cell_sizes = {}, {}
         self.mesh_bytes = self.cell_bytes = 0
+        self.max_vdb_bytes = max_vdb_bytes
+        self.vdb_fields = OrderedDict()
+        self.vdb_bytes = 0
         self.db = sqlite3.connect(str(path))
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.execute("""CREATE TABLE IF NOT EXISTS objects (
@@ -64,6 +69,8 @@ class SceneWorld:
     def close(self):
         self.meshes.clear()
         self.cells.clear()
+        self.vdb_fields.clear()
+        self.vdb_bytes = 0
         self.mesh_sizes.clear()
         self.cell_sizes.clear()
         self.mesh_bytes = self.cell_bytes = 0
@@ -112,6 +119,9 @@ class SceneWorld:
             for key in list(self.meshes):
                 if key[0] == object_id:
                     self._drop_mesh(key)
+            for key in list(self.vdb_fields):
+                if key[0] == object_id:
+                    self._drop_vdb(key)
         return len(keys)
 
     def _drop_mesh(self, key):
@@ -123,7 +133,7 @@ class SceneWorld:
         self.cell_bytes -= self.cell_sizes.pop(key)
 
     def _retain(self, key, mesh):
-        size = deep_size((key, mesh))
+        size = deep_size((key, mesh)) + mesh.native_bytes
         if size > self.max_mesh_bytes:
             return False
         if key in self.meshes:
@@ -161,6 +171,7 @@ class SceneWorld:
                 "dimensions": tuple(b-a for a, b in zip(lo, hi)),
                 "vertices": len(mesh.vertices), "triangles": len(mesh.triangles),
                 "closed_oriented_edges": mesh.closed_oriented,
+                "backend": "cpp" if mesh.native else "python",
                 "surface_area": mesh.area,
                 "volume_estimate": abs(mesh.oriented_volume) if mesh.closed_oriented else None,
                 "solid_validity_certified": False}
@@ -275,6 +286,38 @@ class SceneWorld:
                 "truncated": bool(stack), "root_covers_object_bounds": True,
                 "scope": "object bounding cube, not the exterior beyond it"}
 
+    def _drop_vdb(self, key):
+        self.vdb_bytes -= self.vdb_fields.pop(key).resident_bytes
+
+    def _vdb(self, object_id, voxel, width):
+        from src.openvdb_field import OpenVDBField
+
+        library = os.getenv("KEFDOMAIN_OPENVDB_LIBRARY")
+        if not library:
+            raise RuntimeError("OpenVDB backend is not enabled")
+        key, mesh = self._mesh(object_id)
+        key = (*key, float(voxel), float(width))
+        if key not in self.vdb_fields:
+            # Release other grids before building to minimize peak retained memory.
+            while self.vdb_fields:
+                self._drop_vdb(next(iter(self.vdb_fields)))
+            grid = OpenVDBField(library, mesh, voxel, width, max_bytes=self.max_vdb_bytes)
+            self.vdb_fields[key] = grid
+            self.vdb_bytes = grid.resident_bytes
+        return key, self.vdb_fields[key]
+
+    def vdb_probe(self, object_id, point, *, voxel=0.05, width=3):
+        p = xyz(point)
+        key, grid = self._vdb(object_id, voxel, width)
+        if any(abs(x/voxel) > 1e8 for x in p):
+            raise ValueError("OpenVDB query exceeds index budget")
+        return dict(grid.probe(p), id=object_id, revision=key[1], voxel=voxel,
+                    active_voxels=grid.active_voxels)
+
+    def export_vdb(self, object_id, path, *, voxel=0.05, width=3):
+        _, grid = self._vdb(object_id, voxel, width)
+        grid.write(path)
+
     def add_reference(self, payload, *, reference_id=None):
         """Store optional evidence separately; it never edits accepted geometry."""
         reference_id = reference_id or str(uuid4())
@@ -292,6 +335,7 @@ class SceneWorld:
                 "cell_limit": self.max_cells, "mesh_limit": self.max_meshes,
                 "estimated_cell_bytes": self.cell_bytes, "estimated_mesh_bytes": self.mesh_bytes,
                 "cell_byte_budget": self.max_cell_bytes, "mesh_byte_budget": self.max_mesh_bytes,
+                "vdb_bytes": self.vdb_bytes, "vdb_byte_budget": self.max_vdb_bytes,
                 "hits": self.hits, "misses": self.misses, "evictions": self.evictions}
 
     def export(self, path):

@@ -67,7 +67,7 @@ def handler(world):
                     raise ValueError("Invalid request length")
                 request = json.loads(self.rfile.read(size))
                 self.send(tools.call(request["name"], request.get("args", {})))
-            except (ValueError, KeyError, TypeError) as exc:
+            except (ValueError, KeyError, TypeError, RuntimeError) as exc:
                 self.send({"error": str(exc)}, 400)
 
     return Handler
