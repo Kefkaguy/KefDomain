@@ -1,10 +1,12 @@
 """Model-independent, read-only spatial tools with explicit mutation approval."""
 from src.scene_world import SceneWorld
+from src.scene_intelligence import SceneIntelligence
 
 
 class SpatialTools:
     def __init__(self, world: SceneWorld):
         self.world = world
+        self.intelligence = SceneIntelligence(world)
 
     @staticmethod
     def catalog():
@@ -21,6 +23,14 @@ class SpatialTools:
             "complexity": {"object_id": "string", "offset": "integer", "limit": "integer"},
             "relationships": {"object_id": "string", "limit": "integer"},
             "stats": {}, "sleep": {"object_id": "string"},
+            "knowledge": {"object_id": "optional string", "include_stale": "boolean",
+                          "offset": "integer", "limit": "integer"},
+            "dependencies": {"object_id": "string", "limit": "integer"},
+            "scene_graph": {"object_ids": "optional list of up to 32 IDs", "tolerance": "positive number",
+                            "max_pairs": "integer 1..128", "pair_budget": "integer 1..10000"},
+            "skeleton": {"object_id": "string", "resolution": "integer 12..80",
+                         "offset": "integer", "limit": "integer 1..128"},
+            "object_structure": {"object_id": "string", "samples": "integer 32..1024"},
             "vdb_probe": {"object_id": "string", "point": "XYZ", "voxel": "positive number"},
             "scan": {"object_id": "string", "tolerance": "positive number",
                      "band": "nonnegative number", "max_samples": "integer"},
@@ -29,6 +39,31 @@ class SpatialTools:
     def call(self, name, args):
         if not isinstance(args, dict):
             raise ValueError("Tool arguments must be an object")
+        if name == "knowledge":
+            return self.intelligence.knowledge(**args)
+        if name == "dependencies":
+            return self.intelligence.dependencies(args["object_id"], limit=args.get("limit", 128))
+        if name == "scene_graph":
+            return self.intelligence.graph(**args)
+        if name == "object_structure":
+            ident = args["object_id"]
+            return {"measurements": self.world.inspect(ident),
+                    "topology": self.world.topology(ident, limit=8),
+                    "shape_candidates": self.world.shape_fit(ident, samples=args.get("samples", 128)),
+                    "knowledge": self.intelligence.knowledge(ident, limit=16),
+                    "dependencies": self.intelligence.dependencies(ident, limit=32)}
+        if name == "skeleton":
+            offset, limit = args.get("offset", 0), args.get("limit", 128)
+            if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 128:
+                raise ValueError("Invalid skeleton pagination")
+            report = self.world.skeleton(args["object_id"], resolution=args.get("resolution", 40),
+                                         ray_budget=args.get("ray_budget", 4000000))
+            nodes, edges = report.pop("nodes"), report.pop("edges")
+            selected = nodes[offset:offset+limit]
+            ids = {n["id"] for n in selected}
+            return dict(report, nodes=selected, edges=[(a,b) for a,b in edges if a in ids or b in ids],
+                        total_nodes=len(nodes), total_edges=len(edges), offset=offset,
+                        truncated=offset+limit<len(nodes))
         if name == "list_objects":
             return self.world.objects()
         if name == "stats":

@@ -61,3 +61,7 @@ The standalone suite passed with Python (7 passed, native parity skipped) and wi
 ## Shape understanding and continuous signed-field construction
 
 See [SHAPE_AND_FIELDS.md](SHAPE_AND_FIELDS.md) for the newer topology, primitive fitting, reflection, section graph, contact and signed interpolation APIs, the `implicit_mesh` typed operation, tests and limitations. The earlier unsigned octree remains available and is not replaced by the signed interpolation path. The prior paragraphs describing only direct signed queries refer to the original implementation before this extension.
+
+## Scene intelligence
+
+See [SCENE_INTELLIGENCE.md](SCENE_INTELLIGENCE.md) for semantic memory, dependency analysis, measured scene graphs and optional volumetric skeleton extraction. The agent can now record its own revision-scoped semantic hypotheses through a separate validated metadata action. Geometry remains authoritative.

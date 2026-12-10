@@ -85,12 +85,15 @@ class SceneWorld:
         if not isinstance(object_id, str) or not object_id or not isinstance(name, str):
             raise ValueError("Invalid object identity")
         geo = json.dumps({"vertices": mesh.vertices, "triangles": mesh.triangles}, allow_nan=False)
-        metadata = json.dumps(metadata or {}, allow_nan=False)
+        metadata = json.dumps(metadata or {}, allow_nan=False, sort_keys=True)
         with self.db:
-            row = self.db.execute("SELECT revision, active FROM objects WHERE id=?",
+            row = self.db.execute("SELECT revision, active, name, geometry, metadata FROM objects WHERE id=?",
                                   (object_id,)).fetchone()
             if row and not row[1]:
                 raise ValueError("Deleted object identity cannot be reused")
+            # Re-import of an unchanged accepted snapshot must not stale observations.
+            if row and row[2] == name and row[3] == geo and json.loads(row[4]) == json.loads(metadata):
+                return {"id": object_id, "revision": row[0]}
             revision = row[0]+1 if row else 1
             self.db.execute("""INSERT INTO objects VALUES (?, ?, ?, ?, ?, 1)
                 ON CONFLICT(id) DO UPDATE SET name=excluded.name, revision=excluded.revision,
@@ -356,6 +359,16 @@ class SceneWorld:
 
         key, mesh = self._mesh(object_id)
         return dict(section_graph(mesh, axis, slices), id=object_id, revision=key[1])
+
+    def skeleton(self, object_id, *, resolution=40, ray_budget=4000000, max_nodes=2048):
+        from src.object_skeleton import skeleton
+
+        key, mesh = self._mesh(object_id)
+        try:
+            result = skeleton(mesh, resolution, ray_budget, max_nodes)
+        except ImportError as exc:
+            raise RuntimeError("Install the scene-intelligence optional dependencies") from exc
+        return dict(result, id=object_id, revision=key[1])
 
     def contact(self, object_id, other_id, *, pair_budget=100000, tolerance=1e-6):
         from src.shape_analysis import contact
