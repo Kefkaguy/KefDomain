@@ -174,6 +174,7 @@ def run(args):
             runtime = owned_server(command, output / "reasoning.log", ROOT,
                                    timeout=tx.time_left()) if command else nullcontext()
             feedback = {}
+            transport_failures = 0
             with runtime:
                 for turn in range(args.turns):
                     if monitor and minimum_ram and monitor.below_minimum():
@@ -259,10 +260,16 @@ def run(args):
                     action = None
                     fingerprint = None
                     try:
-                        raw = request_model(args.endpoint, args.model, prompt, images,
-                                            timeout=tx.time_left(), api_key=os.getenv("KEFDOMAIN_API_KEY"),
-                                            max_tokens=max_tokens,
-                                            **({"schema": PLAN} if command and not direct and not plan else {}))
+                        try:
+                            raw = request_model(
+                                args.endpoint, args.model, prompt, images, timeout=tx.time_left(),
+                                api_key=os.getenv("KEFDOMAIN_API_KEY"), max_tokens=max_tokens,
+                                **({"schema": PLAN} if command and not direct and not plan else {}),
+                            )
+                        except OSError:
+                            transport_failures += 1
+                            raise
+                        transport_failures = 0
                         (output / f"turn-{turn+1:03d}.json").write_text(raw, encoding="utf-8")
                         item = parse_action(raw)
                         action = item["action"]
@@ -289,10 +296,12 @@ def run(args):
                             if action == "block":
                                 report["status"] = "agent_blocked"
                                 report["reason"] = proposal["reason"]
+                                report["terminal_decision"] = proposal
                                 break
                             if not direct and plan is None:
                                 raise ValueError("Submit the initial construction plan before execute or finish")
                             if action == "finish":
+                                report["terminal_decision"] = proposal
                                 if plan and plan.active:
                                     raise ValueError(f"Verify the active task {plan.active['id']} before finish")
                                 failures = plan.recheck(scene, world) if plan else {}
@@ -368,6 +377,9 @@ def run(args):
                     report["attempts"].append({"turn": turn, "action": action, "revision": tx.revision,
                                                "feedback": bounded(feedback)})
                     write_json(output / "v2-report.json", report)
+                    if transport_failures >= 3:
+                        report.update(status="model_unavailable", reason=feedback["detail"])
+                        break
                 else:
                     report["status"] = "turn_limit_reached"
     except Exception as exc:

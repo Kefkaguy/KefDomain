@@ -151,9 +151,13 @@ def main():
     parser.add_argument("--blender", default="blender")
     parser.add_argument("--server-exe", type=Path)
     parser.add_argument("--server-model")
+    parser.add_argument("--endpoint", help="OpenAI-compatible endpoint for workspace jobs")
+    parser.add_argument("--model", help="Model name at the configured endpoint")
     args = parser.parse_args()
     if bool(args.server_exe) != bool(args.server_model):
         parser.error("--server-exe and --server-model must be supplied together")
+    if args.server_exe and args.endpoint or args.model and not args.endpoint:
+        parser.error("Use either an owned local server or a configured endpoint and optional model")
     args.database.parent.mkdir(parents=True, exist_ok=True)
     with ExitStack() as stack:
         world = stack.enter_context(SceneWorld(args.database, max_page_bytes=args.page_mib * 1024**2))

@@ -69,6 +69,10 @@ class WorkspaceRuns:
         if self.args.server_exe:
             command.extend(["--server-exe", str(self.args.server_exe),
                             "--server-model", self.args.server_model])
+        elif self.args.endpoint:
+            command.extend(["--endpoint", self.args.endpoint])
+            if self.args.model:
+                command.extend(["--model", self.args.model])
         if reference:
             path = job / "reference"
             path.write_bytes(reference)
