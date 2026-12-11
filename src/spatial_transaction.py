@@ -149,14 +149,16 @@ class Transactions:
         self.commit(result, 0)
 
     def execute(self, proposal, reference=None):
-        from src.spatial_registry import MESH_ALIASES, decision
+        if proposal["revision"] != self.revision:
+            return failure("stale_revision", f"Expected revision {self.revision}")
+        from src.spatial_registry import MESH_ALIASES, MeshFormatError, decision
         if any(s["op"] in MESH_ALIASES for s in proposal.get("operations", [])):
             try:
                 proposal = decision(json.dumps(proposal), self.revision)
+            except MeshFormatError as exc:
+                return {**failure("invalid_face", str(exc)), "operation_index": exc.operation_index}
             except ValueError as exc:
-                return failure("invalid_face", str(exc))
-        if proposal["revision"] != self.revision:
-            return failure("stale_revision", f"Expected revision {self.revision}")
+                return failure("invalid_proposal", str(exc))
         if any(step["op"] in {"create", "mesh", "duplicate", "implicit_mesh"}
                and step["params"]["id"] in self.retired_ids for step in proposal["operations"]):
             return failure("retired_id", "A removed identifier cannot be reused in this run")

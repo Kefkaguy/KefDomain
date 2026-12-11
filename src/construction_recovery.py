@@ -2,7 +2,7 @@
 import json
 
 from src.procedural_mesh import mesh_payload
-from src.spatial_registry import canonical_operation, mesh_family, normalize_mesh_step
+from src.spatial_registry import MeshFormatError, canonical_operation, mesh_family, normalize_mesh_step
 
 
 def fingerprint(proposal):
@@ -57,13 +57,16 @@ class RepairGuard:
         if key != self.key or not hasattr(self, "seen"):
             self.key = key
             self.seen = {}
+            self.geometry_tokens = set()
             self.failures = 0
             self.families = {}
             self.last = None
 
     def check(self, proposal):
-        if fingerprint(proposal) in self.seen:
-            raise ValueError("Equivalent rejected batch: " + self.seen[fingerprint(proposal)])
+        token = fingerprint(proposal)
+        if token in self.seen:
+            error = MeshFormatError if token in self.geometry_tokens else ValueError
+            raise error("Equivalent rejected batch: " + self.seen[token])
         for step in proposal.get("operations", proposal.get("build", [])):
             p = step["params"]
             family = mesh_family(step)
@@ -86,6 +89,7 @@ class RepairGuard:
             self.seen[token] = detail[:400]
             if not geometry_failure:
                 return
+            self.geometry_tokens.add(token)
             if type(index) is int and 0 <= index < len(steps):
                 steps = [steps[index]]
             candidates = {(s["params"].get("id", s["params"].get("target")), mesh_family(s))

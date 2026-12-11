@@ -196,6 +196,10 @@ for family, fields in MESH_FORMATS.items():
 class MeshFormatError(ValueError):
     """Invalid mesh representation rather than a solid certificate failure."""
 
+    def __init__(self, detail, operation_index=None):
+        super().__init__(detail)
+        self.operation_index = operation_index
+
 
 def canonical_operation(op):
     return MESH_ALIASES.get(op, (op, None))[0]
@@ -243,7 +247,7 @@ def normalize_mesh_step(step):
     if family == "loft":
         profile = p.get("profile")
         if isinstance(profile, list):
-            if all(isinstance(v, list) and len(v) == 3 and v[2] == 0 for v in profile):
+            if all(isinstance(v, list) and len(v) == 3 and type(v[2]) in (int, float) and v[2] == 0 for v in profile):
                 profile = [v[:2] for v in profile]
             if len(profile) > 3 and profile[0] == profile[-1]:
                 profile = profile[:-1]
@@ -256,9 +260,9 @@ def normalize_mesh_step(step):
                 section["scale"] = [scale, scale]
             elif isinstance(scale, list) and len(scale) == 1:
                 section["scale"] = scale * 2
-            elif isinstance(scale, list) and len(scale) == 3 and scale[2] == 1:
+            elif isinstance(scale, list) and len(scale) == 3 and type(scale[2]) in (int, float) and scale[2] == 1:
                 section["scale"] = scale[:2]
-        if isinstance(profile, list) and p.get("sides") == len(profile):
+        if isinstance(profile, list) and type(p.get("sides")) is int and p["sides"] == len(profile):
             p.pop("sides")
     allowed = set(fields) | ({"sides"} if family == "sweep" else set())
     extra = set(p).intersection(MESH_INPUT) - allowed
@@ -279,7 +283,7 @@ def validate_mesh_step(step, index):
                  f"operations[{index}]")
         mesh_payload(normalized["params"])
     except (ValueError, TypeError, KeyError, IndexError) as exc:
-        raise MeshFormatError(f"operations[{index}] {step['op']}: {exc}") from exc
+        raise MeshFormatError(f"operations[{index}] {step['op']}: {exc}", index) from exc
     normalized["op"] = canonical_operation(normalized["op"])
     return normalized
 

@@ -50,6 +50,11 @@ PLAN = record({"action": enum("plan"), "revision": integer(0, 100),
                "tasks": array(TASK, 1, 16)})
 BLUEPRINT_PLAN = deepcopy(PLAN)
 BLUEPRINT_PLAN["properties"]["tasks"]["items"]["required"].append("build")
+# Keep the legacy formats readable on the host, but do not advertise them to
+# the structured-output planner.
+MODEL_BLUEPRINT_PLAN = deepcopy(BLUEPRINT_PLAN)
+_model_ops = MODEL_BLUEPRINT_PLAN["properties"]["tasks"]["items"]["properties"]["build"]["items"]["properties"]["op"]
+_model_ops["enum"] = [op for op in _model_ops["enum"] if op not in {"mesh", "replace_mesh"}]
 VERIFY = record({"action": enum("verify"), "revision": integer(0, 100), "task": ID})
 CREATES = {"create", "mesh", "implicit_mesh", "duplicate"}
 

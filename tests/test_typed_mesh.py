@@ -61,3 +61,10 @@ def test_invalid_profile_preflight_defers_only_its_task():
     assert "part" in plan.blueprint_errors
     with pytest.raises(MeshFormatError):
         ConstructionPlan(proposal,0,require_blueprints=True)
+
+
+def test_model_schema_exposes_only_explicit_mesh_formats():
+    from src.construction_plan import MODEL_BLUEPRINT_PLAN
+    choices = MODEL_BLUEPRINT_PLAN["properties"]["tasks"]["items"]["properties"]["build"]["items"]["properties"]["op"]["enum"]
+    assert {"create_loft","create_sweep","create_raw_mesh"} <= set(choices)
+    assert not {"mesh","replace_mesh"}.intersection(choices)

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src.construction_actions import ObjectNames, parse_action, summarize_batch
-from src.construction_plan import BLUEPRINT_PLAN, ConstructionPlan
+from src.construction_plan import MODEL_BLUEPRINT_PLAN, ConstructionPlan
 from src.construction_resources import ResourceMonitor
 from src.construction_review import parse_review, render_review, review_prompt
 from src.reference_space import ReferenceSpace
@@ -299,7 +299,7 @@ def run(args):
                                 "only for an assembly check with dependencies or measured contact. "
                                 "Include build:[{op,params},...] of 1..4 complete mathematical operations for every task creating geometry. "
                                 "The host executes these without asking you again. Use create/mesh with rgba to combine creation and coloring. "
-                                "Prefer profile/sections or path/radii instead of raw face indices. "
+                                "Prefer create_loft or create_sweep instead of raw face indices; use only the named operation fields. "
                                 "For support, optional uv:[u,v] in 0..1 sets relative XY on the lower object footprint; "
                                 "the engine solves height from the actual surface. Do not guess support Z. "
                                 "Contact endpoints and support upper/lower MUST be exact names from task objects, NOT task IDs, labels, or invented names. "
@@ -335,7 +335,7 @@ def run(args):
                                 "If a geometry family is listed in avoid, switch to a different construction method for that object. Preserve the intended dimensions and shape. "
                                 "Use recalculate_normals to fix only face orientation. repair_mesh can remove "
                                 "unused vertices and fill simple holes with fill_holes=true. Ambiguous "
-                                "nonmanifold topology needs replace_mesh under the existing name. "
+                                "nonmanifold topology needs replace_raw_mesh, replace_loft or replace_sweep under the existing name. "
                                 "Read geometry_contracts diagnostics and never mark an invalid mesh complete.\n"
                             )
                     if evidence:
@@ -370,7 +370,7 @@ def run(args):
                                         args.endpoint, args.model, prompt, images, timeout=tx.time_left(),
                                         api_key=os.getenv("KEFDOMAIN_API_KEY"),
                                         max_tokens=max(max_tokens,4096) if not direct and plan is None else max_tokens,
-                                        **({"schema": BLUEPRINT_PLAN} if command and not direct and not plan else {}),
+                                        **({"schema": MODEL_BLUEPRINT_PLAN} if command and not direct and not plan else {}),
                                     )
                                 finally:
                                     report["timings"]["model_seconds"].append(round(monotonic() - model_start, 3))
@@ -402,7 +402,8 @@ def run(args):
                             tx.geometry_contracts = dict(plan.contracts)
                             feedback = {"status": "planned", "task": plan.active["id"],
                                         "relationship_moves": plan.relationship_moves,
-                                        "pending_blueprints": plan.pending_blueprints}
+                                        "pending_blueprints": plan.pending_blueprints,
+                                        "deferred_mesh_tasks": {k:v["detail"] for k,v in plan.blueprint_errors.items()}}
                         elif action == "verify" and plan:
                             feedback = plan.verify(item, before, scene, world)
                         elif action == "query":
@@ -510,7 +511,9 @@ def run(args):
                     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, OSError,
                             subprocess.SubprocessError) as exc:
                         feedback = {"status": "rejected", "detail": str(exc)}
-                        geometry_failure = isinstance(exc,MeshFormatError)
+                        geometry_failure = isinstance(exc, MeshFormatError)
+                        if geometry_failure:
+                            feedback.update(code="invalid_face", operation_index=exc.operation_index)
                     if tx.revision != before:
                         # Discard old revision caches, including tombstoned IDs, before external sync.
                         for old in objects:
@@ -530,7 +533,8 @@ def run(args):
                             feedback["task_check"] = verification
                             feedback["active_task"] = plan.active["id"] if plan.active else None
                             feedback["missing_objects"] = plan.missing_objects(current_scene)
-                    if plan and plan.active and tx.revision == before and feedback.get("status") == "rejected" and not transport_failures:
+                    if (plan and plan.active and tx.revision == before and isinstance(feedback, dict)
+                            and feedback.get("status") == "rejected" and not transport_failures):
                         repair_guard.reject(proposed_batch or item,feedback.get("detail",str(feedback.get("failures","rejected"))),
                                             feedback.get("operation_index"),geometry_failure=geometry_failure)
                         recovery_events.append({"task":plan.active["id"],"revision":before,
@@ -556,7 +560,9 @@ def run(args):
                                                "feedback": bounded(feedback)})
                     write_json(output / "v2-report.json", report)
                     if plan and plan.active and repair_guard.failures >= 6 and tx.revision == before:
-                        report.update(status="construction_repair_exhausted",reason=f"{plan.active['id']}: six rejected attempts without progress; "+feedback.get("detail","repair failed"))
+                        report.update(status="construction_repair_exhausted",
+                                      reason=f"{plan.active['id']}: six rejected attempts without progress; "
+                                      + (repair_guard.last or {}).get("detail","repair failed"))
                         break
                     if transport_failures >= 3:
                         report.update(status="model_unavailable", reason=feedback["detail"])

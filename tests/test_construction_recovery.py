@@ -65,3 +65,35 @@ def test_direct_execute_repairs_deferred_mesh_without_extra_inference(monkeypatc
     assert result["accepted_revision"] == 1
     assert result["model_turns"] == len(calls) == 2
     assert result["inline_blueprint_batches"] == [{"task":"part","revision":1}]
+
+
+def test_identical_geometry_failure_also_triggers_strategy_switch():
+    from src.spatial_registry import MeshFormatError
+    guard = RepairGuard()
+    bad = batch("create_loft",loft([.7,.7,2]))
+    guard.reject(bad,"invalid scale",geometry_failure=True)
+    with pytest.raises(MeshFormatError,match="Equivalent"):
+        guard.check(bad)
+    guard.reject(bad,"Equivalent rejected batch",geometry_failure=True)
+    assert guard.guidance()["avoid"] == [{"object":"Part","family":"loft"}]
+
+
+@pytest.mark.skipif(not os.getenv("KEFDOMAIN_BLENDER"),reason="Requires Blender")
+def test_repeated_invalid_geometry_stops_before_turn_limit(monkeypatch,tmp_path):
+    bad = batch("create_loft",loft([.7,.7,2]))
+    initial = {"action":"plan","revision":0,"tasks":[{"id":"part","goal":"Tapered part",
+        "objects":["Part"],"strategy":"mesh","build":bad["operations"]}]}
+    calls = []
+    def request(*args,**kwargs):
+        calls.append(kwargs)
+        return json.dumps(initial if len(calls)==1 else bad)
+    monkeypatch.setattr(agent,"request_model",request)
+    result = agent.run(SimpleNamespace(goal="Build a tapered part",output=tmp_path/"run",
+        blender=os.environ["KEFDOMAIN_BLENDER"],source=None,reference=None,vision=False,
+        endpoint="http://127.0.0.1:8080/v1/chat/completions",model=None,server_exe=None,
+        server_model=None,moge_python=None,sam_python=None,turns=24,seconds=120,
+        worker_seconds=30,worker_calls=8))
+    assert result["status"] == "construction_repair_exhausted",result
+    assert result["model_turns"] == len(calls) == 7
+    assert result["accepted_revision"] == 0
+    assert len(result["timings"]["workers"]) == 1
