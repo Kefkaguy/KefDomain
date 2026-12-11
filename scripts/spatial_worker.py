@@ -198,6 +198,35 @@ def execute(job, directory):
                 enforce(before, after, previous, current, {"protected": constraints.get(
                     "protected", [])}, affected)
             index = None
+            # Resolve declared support relationships on the evaluated spatial geometry
+            # before saving. Do not move objects outside the active mutation scope.
+            from src.spatial_synthesis import support_offset
+            pending = [r for r in job.get("support_rules", []) if r["upper"] in affected]
+            while pending:
+                moving = {r["upper"] for r in pending}
+                ready = [r for r in pending if r["lower"] not in moving]
+                if not ready:
+                    raise Rejected("support_cycle", "Cyclic support relationships cannot be solved")
+                for rule in ready:
+                    upper, lower = rule["upper"], rule["lower"]
+                    if upper not in current or lower not in current:
+                        raise Rejected("support_missing", f"Missing support geometry: {upper} / {lower}")
+                    a,b = current[upper][1],current[lower][1]
+                    try:
+                        delta = support_offset(a.points,b.points,b.triangles)
+                    except ValueError as exc:
+                        raise Rejected("support_unsolved", f"{upper} / {lower}: {exc}") from exc
+                    if abs(delta) > rule["tolerance"] * .5:
+                        from src.spatial_blender import object_by_id, static_transform
+
+                        obj = object_by_id(upper)
+                        static_transform(obj)
+                        obj.location.z += delta
+                        bpy.context.view_layer.update()
+                        after,current = collect()
+                    completed.append({"operation":"solve_support","affected":[upper],
+                                      "measurement":{"upper":upper,"lower":lower,"delta_z":delta}})
+                    pending.remove(rule)
             changes = enforce(before, after, previous, current, constraints, affected)
             if affected and not changes:
                 raise Rejected("no_change", "Batch did not produce a measured change")

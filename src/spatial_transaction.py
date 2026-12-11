@@ -40,6 +40,7 @@ class Transactions:
         self.retired_ids = set()
         self.revision = 0
         self.geometry_contracts = {}
+        self.support_rules = []
         self.export_snapshot = False
         self.timings = []
 
@@ -198,7 +199,8 @@ class Transactions:
                 except InvalidFace as exc:
                     return {**failure(exc.code, str(exc)), "operation_index": index}
         return self.worker({"mode": "apply", "decision": proposal, "revision": self.revision,
-                            "geometry_contracts": self.geometry_contracts},
+                            "geometry_contracts": self.geometry_contracts,
+                            "support_rules": self.support_rules},
                            self.accepted["file"])
 
     def ground(self, points):

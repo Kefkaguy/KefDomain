@@ -105,6 +105,24 @@ def populate_mesh(mesh, params):
     mesh.update()
 
 
+def assign_material(obj, rgba, faces):
+    if len(obj.data.materials) >= 128:
+        raise Rejected("resource_limit", "Mesh material slot limit reached")
+    if any(slot.link == "OBJECT" for slot in obj.material_slots):
+        raise Rejected("unsupported_material", "Material assignment needs data-linked slots")
+    if not faces:
+        raise Rejected("empty_selection", "No complete faces in region")
+    material = bpy.data.materials.new(f"{obj.name} Surface")
+    material.diffuse_color = rgba
+    material.use_nodes = True
+    shader = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+    shader.inputs["Base Color"].default_value = rgba
+    shader.inputs["Alpha"].default_value = rgba[3]
+    obj.data.materials.append(material)
+    for face in faces:
+        face.material_index = len(obj.data.materials) - 1
+
+
 def create(op, params):
     name = params["id"]
     new_name(name)
@@ -161,6 +179,8 @@ def create(op, params):
         obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
     apply_transform(obj, params)
+    if "rgba" in params:
+        assign_material(obj, params["rgba"], list(obj.data.polygons))
     return obj
 
 
@@ -395,22 +415,8 @@ def apply(step):
         base = snapshot(obj.data, obj.matrix_world)
         selected = set(select(base, p.get("bounds")))
         if op == "material":
-            if len(obj.data.materials) >= 128:
-                raise Rejected("resource_limit", "Mesh material slot limit reached")
-            if any(slot.link == "OBJECT" for slot in obj.material_slots):
-                raise Rejected("unsupported_material", "Material assignment needs data-linked slots")
             faces = [f for f in obj.data.polygons if all(v in selected for v in f.vertices)]
-            if not faces:
-                raise Rejected("empty_selection", "No complete faces in region")
-            material = bpy.data.materials.new(f"{name} Surface")
-            material.diffuse_color = p["rgba"]
-            material.use_nodes = True
-            shader = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
-            shader.inputs["Base Color"].default_value = p["rgba"]
-            shader.inputs["Alpha"].default_value = p["rgba"][3]
-            obj.data.materials.append(material)
-            for face in faces:
-                face.material_index = len(obj.data.materials) - 1
+            assign_material(obj, p["rgba"], faces)
         elif op == "repair_mesh":
             bm = bmesh.new()
             try:

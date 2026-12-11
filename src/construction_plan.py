@@ -148,11 +148,18 @@ class ConstructionPlan:
                 failures.append(f"{upper} / {lower}: support geometry missing")
                 continue
             tol = rule["tolerance"]
-            if (ub[0][2] < lb[1][2] - rule["max_overlap"] - tol
-                    or ub[0][2] > lb[1][2] + tol
-                    or (ub[0][2] + ub[1][2]) <= (lb[0][2] + lb[1][2])
-                    or any(min(ub[1][k], lb[1][k]) < max(ub[0][k], lb[0][k])-tol for k in (0,1))):
-                failures.append(f"{upper} / {lower}: invalid vertical placement or footprint overlap")
+            from src.spatial_synthesis import support_offset
+
+            try:
+                upper_mesh = world.geometry(ids[upper])
+                lower_mesh = world.geometry(ids[lower])
+                offset = support_offset(upper_mesh["vertices"], lower_mesh["vertices"],
+                                        lower_mesh["triangles"])
+            except ValueError as exc:
+                failures.append(f"{upper} / {lower}: {exc}")
+                continue
+            if offset > rule["max_overlap"] + tol or offset < -tol:
+                failures.append(f"{upper} / {lower}: required local vertical correction {offset:.6g}")
                 continue
             result = world.contact(ids[upper], ids[lower], pair_budget=4000, tolerance=tol)
             if result["status"] != "surface_contact":

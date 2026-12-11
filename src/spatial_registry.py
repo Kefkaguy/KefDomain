@@ -47,7 +47,11 @@ MESH_INPUT = {
     "faces": array(array(integer(0, 127), 3, 32), 1, 128),
     "profile": array(array(number(), 2, 2), 3, 32),
     "sections": array(record({"center": VECTOR, "scale": array(POSITIVE, 2, 2)}), 2, 12),
+    "path": array(VECTOR, 2, 24),
+    "radii": array(POSITIVE, 2, 24),
+    "sides": integer(3, 24),
 }
+COLOR = array(number(0, 1), 4, 4)
 CONTACT = record({"target": ID, "surface": ID, "anchor": VECTOR,
                   "max_gap": POSITIVE}, {"up": VECTOR, "max_angle": number(0, 180)})
 CONSTRAINTS = record({}, {
@@ -84,10 +88,10 @@ class Operation:
 OPERATIONS = {
     "create": Operation("Create a generic primitive", record(
         {"id": ID, "kind": enum("box", "sphere", "icosphere", "cylinder", "cone", "plane")},
-        {**TRANSFORM, "segments": integer(3, 64)}), "Unused id", "Add one object", "Mesh exists",
+        {**TRANSFORM, "segments": integer(3, 64), "rgba": COLOR}), "Unused id", "Add one object", "Mesh exists",
         geometry="primitives"),
-    "mesh": Operation("Create vertices/faces OR a closed loft from profile/sections", record(
-        {"id": ID}, {**MESH_INPUT, **TRANSFORM}),
+    "mesh": Operation("Create a mesh from raw indices, profile/sections loft, or path/radii sweep", record(
+        {"id": ID}, {**MESH_INPUT, **TRANSFORM, "rgba": COLOR}),
         "Unused id; indices in range; simple face loops", "Add one object", "Valid mesh",
         space="object-local vertices, world transform", geometry="indexed polygons"),
     "replace_mesh": Operation("Replace a mesh's base geometry without changing object identity", record(
@@ -229,6 +233,9 @@ def prompt_catalog():
         "For mesh and replace_mesh prefer profile:[[x,y],...] (simple perimeter, no repeated closing point), "
         "sections:[{center:[x,y,z],scale:[sx,sy]},...] ordered by increasing local Z. "
         "The engine builds side walls and caps automatically; do not include vertices/faces with profile/sections. "
+        "Alternatively mesh or replace_mesh accepts path:[[x,y,z],...] and radii:[r,...] (one positive radius per point), "
+        "optional sides:3..24. It sweeps a polygon along a 3D path. Choose only one representation. "
+        "create and mesh accept optional rgba:[r,g,b,a] to assign all faces during creation. "
         "Before scaling, a box has side 1, spheres have diameter 1, and cylinders and cones "
         "have diameter and height 1. Rotations are radians. "
         "deform noise is seeded wave displacement along direction (default +Z), not radial noise. "
