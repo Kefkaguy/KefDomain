@@ -99,15 +99,58 @@ def test_preflight_and_strategy_switch_before_worker():
 def test_directional_query_routes_and_reports_hit():
     from src.scene_tools import SpatialTools
 
-    class World:
-        def geometry(self, ident):
-            assert ident == "part"
-            v,t = box(-1,-1,0,1,1,2)
-            return {"vertices":v,"triangles":t}
+    from src.scene_world import SceneWorld
+    from src.construction_actions import ObjectNames
 
-    tools = SpatialTools(World())
-    args = {"target":"part","point":[0,0,4],"direction":[0,0,-2],"max_distance":3}
-    hit = tools.call("surface_query",args)
-    assert hit["hit"] and hit["point"] == pytest.approx((0,0,2))
-    assert hit["distance"] == pytest.approx(2)
-    assert tools.call("surface_query",{**args,"max_distance":1}) == {"hit":False}
+    with SceneWorld(":memory:") as world:
+        v,t = box(-1,-1,0,1,1,2)
+        ident = world.put_mesh("Part", v, t, metadata={"native_id":"Part"})["id"]
+        tools = SpatialTools(world)
+        names = ObjectNames(world.objects())
+        args = names.arguments({"target":"Part","point":[0,0,4],
+                                "direction":[0,0,-2],"max_distance":3})
+        assert args["target"] == ident
+        assert "surface_query" in tools.catalog()
+        hit = tools.call("surface_query",args)
+        assert hit["hit"] and hit["point"] == pytest.approx((0,0,2))
+        assert hit["distance"] == pytest.approx(2)
+        assert tools.call("surface_query",{**args,"max_distance":1}) == {"hit":False}
+
+
+def test_blender_frustum_repair_then_overhanging_cap(monkeypatch,tmp_path):
+    import os
+    from types import SimpleNamespace
+    from scripts import run_scene_world_agent as agent
+
+    blender = os.getenv("KEFDOMAIN_BLENDER")
+    if not blender:
+        pytest.skip("Requires Blender")
+    def create(name,kind,scale,**extra):
+        return {"op":"create","params":{"id":name,"kind":kind,"scale":scale,**extra}}
+    cone = create("Post","cone",[2,2,4],segments=8)
+    frustum = create("Post","frustum",[2,2,4],segments=8,top_ratio=.75)
+    cap = create("Cap","box",[3,3,.25],location=[0,0,5])
+    tasks = [
+        {"id":"post","goal":"Tapered post","objects":["Post"],
+         "strategy":"primitive","build":[cone]},
+        {"id":"cap","goal":"Overhanging cap","objects":["Cap"],"strategy":"primitive",
+         "build":[cap],"support":[{"upper":"Cap","lower":"Post",
+                                  "tolerance":.001,"max_overlap":0}]},
+    ]
+    responses = iter([
+        {"action":"plan","revision":0,"tasks":tasks},
+        {"action":"execute","revision":0,"reason":"Use a flat capped taper",
+         "operations":[frustum]},
+    ])
+    monkeypatch.setattr(agent,"request_model",lambda *args,**kwargs: json.dumps(next(responses)))
+    result = agent.run(SimpleNamespace(
+        goal="Make a tapered post and an overhanging cap",output=tmp_path/"run",
+        blender=blender,source=None,reference=None,vision=False,
+        endpoint="http://127.0.0.1:8080/v1/chat/completions",model=None,server_exe=None,
+        server_model=None,moge_python=None,sam_python=None,turns=2,seconds=120,
+        worker_seconds=30,worker_calls=8))
+    assert result["status"] == "agent_finish_unverified", result
+    assert result["geometry_state"] == "milestones_verified"
+    assert result["accepted_revision"] == 2
+    assert result["model_turns"] == 2
+    assert len(result["timings"]["workers"]) == 3  # seed + two valid batches
