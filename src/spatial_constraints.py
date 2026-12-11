@@ -49,7 +49,12 @@ def collect():
                 row[f"{label}_sha256"] = mesh_fingerprint(mesh)
             row["materials"] = [(slot.link, slot.material.name, tuple(slot.material.diffuse_color))
                                 if slot.material else None for slot in obj.material_slots]
-            row["assignment_sha256"] = fingerprint([p.material_index for p in obj.data.polygons])
+            assignment = [p.material_index for p in obj.data.polygons]
+            row["assignment_sha256"] = fingerprint(assignment)
+            row["assigned_colors"] = [
+                row["materials"][index][2] for index in sorted(set(assignment))
+                if index < len(row["materials"]) and row["materials"][index]
+            ]
             row["hidden"] = obj.hide_render or obj.hide_viewport
             if any(p.material_index >= max(1, len(obj.material_slots)) for p in obj.data.polygons):
                 raise Rejected("invalid_material", f"Invalid face material slot for {obj.name}")

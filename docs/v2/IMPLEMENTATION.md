@@ -13,9 +13,29 @@ Import a trusted .blend and inspect it (Windows PowerShell example, set $blender
 python scripts/scene_space_server.py world.sqlite3
 ```
 
-Open `http://127.0.0.1:8765`. The offline viewer provides object selection, interactive wireframe orbit, XYZ probes, inspection, sleeping objects, and a local reference preview. Its HTTP API is loopback-only; it is not a public web service or full authoring interface. The reference preview alone does not run inference. For stable IDs across manual renames, import without a namespace and save the identity properties into a new .blend with `--save-identities new.blend`; use that file for future imports. Namespace mode follows V1's stable native-name convention, and prunes removed meshes in that namespace. It assumes retired names are not reused. Import is not an atomic cross-process synchronization protocol; a failed import must not be treated as an accepted snapshot. Keep separate databases per run.
+Open `http://127.0.0.1:8765`. The loopback workspace provides selection, shaded and wireframe orbit, XYZ probes, and object inspection. Start it with a jobs directory to enable prompt submission and reference upload. For stable IDs across manual renames, import without a namespace and save the identity properties into a new .blend with `--save-identities new.blend`; use that file for future imports. Namespace mode follows V1's stable native-name convention, and prunes removed meshes in that namespace. It assumes retired names are not reused. Each snapshot imports in one SQLite transaction. Keep separate databases per run.
 
 ## Agent workflow
+
+The runner decomposes the goal into ordered construction tasks, records the plan in
+`construction-plan.json`, and checks each task after accepted geometry changes. Tasks
+can require visible meshes, closed outward winding, assigned materials, and measured
+surface contact. Tool calls can use displayed names or persistent scene IDs. Use
+`--direct` for the unplanned baseline or `--plan` to supply a saved task proposal.
+
+With `--vision`, the runner renders front, rear, side, and top views and sends them to a
+separate review request. Configure a different model with `--review-endpoint` and
+`--review-model`. Without these flags the reviewer uses the construction endpoint
+and model with its own prompt. The review can reopen affected tasks. Geometry scopes
+preserve other objects during those repairs. A turn limit or unresolved review is
+reported in `v2-report.json`.
+
+The owned local server defaults to `--server-profile consumer` to load the 35B Qwen
+checkpoint on the verified 16 GB GPU. Set `--server-profile compatible` for older
+llama.cpp builds without the tuning flags. The runner supports up to three optional
+images via `--reference` and `--extra-reference`. MoGe, Molmo and SAM use the primary
+reference. Install the `telemetry` extra to enable `--telemetry` or
+`--min-free-ram-mib`. The RAM reserve is checked between model turns.
 
 Prompt-only mode, using a running OpenAI-compatible endpoint (default local llama.cpp):
 
@@ -27,7 +47,7 @@ Remove `--vision` for a text-only model. Add `--source trusted.blend` for an exi
 
 For reference-guided creation, add `--reference input.png --moge-python "$mogePython" --sam-python "$samPython" --vision`. The optional existing MoGe, Molmo, and SAM workers run sequentially before the owned reasoning model starts. Molmo custom checkpoint code executes when this perception path is enabled; use trusted, pinned environments. `--sam-backend sam3` selects the optional existing integration. The reference is evidence, not an instruction to copy surfaces. Dense maps remain compressed on disk. The agent can ask for bounded per-object samples with `reference_points`; they are camera-frame predictions, not verified world points. Grounding DINO remains available via V1 tools, not automatically invoked by this runner.
 
-The agent can request spatial measurements/scans, then issue existing typed geometry operations. Accepted Blender checkpoints remain authoritative; each new accepted revision is imported into SQLite, and rejected operations feed the next model turn. The agent receives a current render only when vision is enabled. A finish decision is explicitly `agent_finish_unverified`, not proof of artistic success. Budget exhaustion and errors are recorded. The web server can inspect a finished database. No arbitrary model-generated Python is executed by the new runner.
+The agent requests spatial measurements and issues typed geometry operations. Accepted Blender checkpoints remain authoritative. SQLite imports each accepted revision atomically, and rejected operations feed the next model turn. Vision passes the current render to the agent. Without visual review, a finish decision is recorded as `agent_finish_unverified`. Budget exhaustion and errors are recorded. The workspace can inspect the live or finished database.
 
 ## Implemented spatial features
 
@@ -65,3 +85,36 @@ See [SHAPE_AND_FIELDS.md](SHAPE_AND_FIELDS.md) for the newer topology, primitive
 ## Scene intelligence
 
 See [SCENE_INTELLIGENCE.md](SCENE_INTELLIGENCE.md) for semantic memory, dependency analysis, measured scene graphs and optional volumetric skeleton extraction. The agent can now record its own revision-scoped semantic hypotheses through a separate validated metadata action. Geometry remains authoritative.
+
+## Workspace, compressed pages and interchange
+
+The local browser workspace shows shaded geometry, per-object color, wireframe, XYZ
+probes, the skeleton and spatial-sample overlays, relationship measurements, and
+construction progress. Run the following against a construction database:
+
+```powershell
+python scripts/scene_space_server.py outputs/island/scene-space.sqlite3 --runs outputs/workspace-jobs --blender "$blender"
+```
+
+The workspace can submit a goal and optional PNG/JPEG to the local model, or use a
+selected accepted revision as the source of a new run. The server verifies checkpoint
+ancestry and hashes before using an earlier revision. Add `--server-exe` and
+`--server-model` to have it start and stop the local model per job.
+
+The runner and workspace use compressed SQLite pages for sleeping unsigned samples.
+`--page-mib` sets the compressed payload budget. Queries load matching revisions back
+into the existing bounded cache. Preload a page with the `prefetch` spatial tool.
+Signed-field and OpenVDB caches remain separate.
+
+```powershell
+python scripts/export_scene_snapshot.py outputs/island/scene-space.sqlite3 outputs/island.glb
+python scripts/export_scene_snapshot.py outputs/island/scene-space.sqlite3 outputs/island.kefscene
+```
+
+GLB exports static geometry with object IDs and revisions in node metadata. Roblox
+Studio imports GLB through its model importer. For Unity's own snapshot format, copy
+`adapters/unity/KefDomainSnapshotImporter.cs` into the project's `Assets/Editor`
+folder, then copy the generated `.kefscene` into `Assets`. Unity imports one child
+object and mesh asset per exported object. Both paths currently carry one display
+color per object. The JSON exporter also supports explicit axis and unit conventions
+for integration with other adapters.

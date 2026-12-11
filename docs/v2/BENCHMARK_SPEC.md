@@ -18,3 +18,19 @@ Provisional decision gate: retain adaptive field only if it yields a repeatable 
 Use identical model checkpoint, tools except spatial representation, instructions, task seeds, token/time/worker budgets and hardware. Compare direct Blender tools, uniform field and adaptive field. Include text-only tasks, existing mesh edits and optional reference-guided tasks. Hold out unfamiliar objects and use independent evaluation of geometric correctness, shape completeness, constraint preservation and artistic quality. Record failed runs, tokens, wall time, peak RAM/VRAM, and repair attempts. Repeat multiple seeds and report uncertainty. Do not equate reference-view similarity with complete 3D fidelity.
 
 Do not advance native migration or multi-platform work based solely on synthetic performance. A failed hypothesis is a valid research outcome.
+
+## Paired construction trial runner
+
+Create a fixture file containing a JSON list of objects with a `goal` and an optional
+`reference` path relative to the fixture file. Use held-out tasks and repeat any
+fixtures that need multiple runs. Track geometric and artistic criteria independently.
+
+```powershell
+python -m benchmarks.construction_benchmark fixtures.json outputs/construction-benchmark --blender "$blender" --server-exe "$llama" --server-model "$model" --telemetry
+```
+
+The runner alternates trial order and holds the task, model, tool access, runtime
+configuration and budgets fixed. The comparison tests the planning loop against the
+direct loop. It retains failures and records wall time, accepted revisions, reviewer
+decisions, and resource samples when enabled. Compare the review outputs with an
+independent human judgment before using them as a claim about artistic quality.

@@ -85,6 +85,12 @@ OPERATIONS = {
          "faces": array(array(integer(0, 127), 3, 32), 1, 128)}, TRANSFORM),
         "Unused id; indices in range; simple face loops", "Add one object", "Valid mesh",
         space="object-local vertices, world transform", geometry="indexed polygons"),
+    "replace_mesh": Operation("Replace a mesh's base geometry without changing object identity", record(
+        {"target": ID, "vertices": array(VECTOR, 3, 128),
+         "faces": array(array(integer(0, 127), 3, 32), 1, 128)}),
+        "Existing static mesh; distinct loop indices; no modifiers, UVs or shape keys",
+        "Replace base geometry and keep transform; assigns first existing material to all new faces",
+        "Valid editable mesh; persistent object identity preserved", space="object-local vertices"),
     "implicit_mesh": Operation("Extract a complete editable mesh from a bounded implicit field graph",
         record({"id": ID, "nodes": array(FIELD_NODE, 1, 32)}, {"depth": integer(2, 7)}),
         "Unused id; nodes reference earlier nodes; mesh sources must have known sign",
@@ -123,6 +129,9 @@ OPERATIONS = {
     "weld": Operation("Merge selected vertices within a distance", record(
         {"target": ID, "distance": POSITIVE}, REGION), "At least two vertices within the threshold",
         "Weld vertices", "Vertex count decreases", space="world bounds, local distance"),
+    "recalculate_normals": Operation("Reorient faces on a closed solid", record({"target": ID}),
+        "Closed manifold edges; no shape keys", "Recalculate consistent face winding",
+        "Closed orientation with positive signed volume"),
     "join": Operation("Append source base mesh into the target coordinate system", record(
         {"target": ID, "source": ID}), "Distinct undecorated base meshes", "Append geometry; keep source",
         "Target gains source vertices"),
@@ -198,14 +207,18 @@ def prompt_catalog():
             for name, schema in value.parameters["properties"].items()
         )
         rows.append(f"{key}({fields}): {value.description}. Space: {value.space}.")
-    return ("Required parameters have no '?'; omit optional '?' parameters unless needed. "
-            "Never guess a parameter range.\n" + "\n".join(rows) + (
+    return (f"Execute batches contain 1 to {MAX_BATCH} operations, including material operations. "
+            "Required parameters have no '?'; omit optional '?' parameters unless needed. "
+            "Never guess a parameter range. New objects require fresh names, including replacements.\n"
+            + "\n".join(rows) + (
         "\nimplicit_mesh nodes: sphere(center,radius), box(center,half_extents), torus(center,radius,tube), "
         "capsule/cylinder(a,b,radius), mesh(source native ID), union/intersection/difference(left,right), "
         "offset(left,amount). Indices are zero-based earlier nodes, final node is result; depth 2..7 (default 4). "
         "All source mesh operands remain unchanged; output is resolution-limited triangulated geometry. "
         "\ncreate.segments controls sphere/cylinder/cone resolution (integer 8..64, default 16); "
         "omit segments for box, plane and icosphere; icosphere uses fixed subdivisions=2. "
+        "Before scaling, a box has side 1, spheres have diameter 1, and cylinders and cones "
+        "have diameter and height 1. Rotations are radians. "
         "deform noise is seeded wave displacement along direction (default +Z), not radial noise. "
         "Use normal mode for normal displacement. bounds=[[min xyz],[max xyz]]. "
         "Optimization metrics include triangles, aspect, irregularity, reference_pixels, "

@@ -1,0 +1,144 @@
+"""Dependency-ordered construction milestones and measured completion checks."""
+
+from copy import deepcopy
+
+from src.spatial_registry import ID, array, enum, integer, number, record, validate
+
+TASK = record({
+    "id": ID,
+    "goal": {"type": "string", "minLength": 1, "maxLength": 240},
+    "objects": array(ID, 0, 12),
+    "strategy": enum("primitive", "mesh", "implicit_mesh", "edit", "mixed"),
+}, {
+    "after": array(ID, 0, 8),
+    "parent": ID,
+    "closed": array(ID, 0, 12),
+    "material": array(ID, 0, 12),
+    "contact": array(record({"objects": array(ID, 2, 2),
+                             "tolerance": number(0.000001, 1)}), 0, 8),
+})
+PLAN = record({"action": enum("plan"), "revision": integer(0, 100),
+               "tasks": array(TASK, 1, 16)})
+VERIFY = record({"action": enum("verify"), "revision": integer(0, 100), "task": ID})
+CREATES = {"create", "mesh", "implicit_mesh", "duplicate"}
+
+
+class ConstructionPlan:
+    def __init__(self, proposal, revision):
+        validate(proposal, PLAN)
+        if proposal["revision"] != revision:
+            raise ValueError(f"Plan revision must be {revision}")
+        self.tasks = deepcopy(proposal["tasks"])
+        earlier, objects = set(), set()
+        for task in self.tasks:
+            name = task["id"]
+            parts = task["objects"]
+            after = task.get("after", [])
+            parent = task.get("parent")
+            if name in earlier or set(after) - earlier or parent and parent not in earlier:
+                raise ValueError("Task IDs must be unique; dependencies and parents must occur earlier")
+            if len(set(parts)) != len(parts):
+                raise ValueError(f"{name}: duplicate object names")
+            if not parts and not (after or task.get("contact")):
+                raise ValueError(f"{name}: an assembly-only task needs dependencies or measured contact")
+            for field in ("closed", "material"):
+                if set(task.get(field, [])) - set(parts):
+                    raise ValueError(f"{name}: {field} must refer to this task's objects")
+            objects.update(parts)
+            for relation in task.get("contact", []):
+                a, b = relation["objects"]
+                if a == b or {a, b} - objects:
+                    raise ValueError(f"{name}: contact requires two known, distinct objects")
+            earlier.add(name)
+        self.completed = {}
+        self.repair_scopes = {}
+        self.repair_revisions = {}
+
+    @property
+    def active(self):
+        return next((task for task in self.tasks if task["id"] not in self.completed), None)
+
+    def snapshot(self):
+        active = self.active
+        return {"tasks": self.tasks, "completed": self.completed,
+                "active": active["id"] if active else None,
+                "active_objects": self.allowed(active) if active else []}
+
+    def allowed(self, task):
+        return self.repair_scopes.get(task["id"], task["objects"])
+
+    def check_scope(self, proposal):
+        task = self.active
+        if task is None:
+            raise ValueError("All planned tasks are verified. Request finish for review.")
+        allowed = set(self.allowed(task))
+        for step in proposal["operations"]:
+            op, params = step["op"], step["params"]
+            if op == "surface_query":
+                continue
+            target = params["id"] if op in CREATES else params["target"]
+            if target not in allowed:
+                raise ValueError(f"{task['id']} may change only {', '.join(self.allowed(task))}; got {target}")
+
+    def check(self, task, scene, world):
+        failures = []
+        for name in task["objects"]:
+            row = scene.get(name, {})
+            geometry = row.get("evaluated", {})
+            if row.get("hidden") or not geometry.get("triangles"):
+                failures.append(f"{name}: missing visible geometry")
+                continue
+            if geometry["degenerate_triangles"] or geometry["nonmanifold_edges"]:
+                failures.append(f"{name}: degenerate triangles or nonmanifold edges")
+            if name in task.get("closed", []) and (
+                not geometry["closed_oriented"] or (geometry["signed_volume"] or 0) <= 0
+            ):
+                failures.append(f"{name}: expected a closed outward-oriented mesh")
+            if name in task.get("material", []) and not row.get("assigned_colors", row["materials"]):
+                failures.append(f"{name}: missing material")
+        if not failures and task.get("contact"):
+            ids = {obj["metadata"].get("native_id"): obj["id"] for obj in world.objects()}
+            for relation in task["contact"]:
+                a, b = relation["objects"]
+                if a not in ids or b not in ids:
+                    failures.append(f"{a} / {b}: missing object")
+                    continue
+                result = world.contact(ids[a], ids[b], pair_budget=4000,
+                                       tolerance=relation["tolerance"])
+                if result["status"] != "surface_contact":
+                    failures.append(f"{a} / {b}: contact unconfirmed ({result['status']})")
+        return failures
+
+    def verify(self, proposal, revision, scene, world):
+        validate(proposal, VERIFY)
+        task = self.active
+        if task is None or proposal["revision"] != revision or proposal["task"] != task["id"]:
+            raise ValueError("Verify the active task at the current revision")
+        if revision <= self.repair_revisions.get(task["id"], -1):
+            return {"status": "rejected", "task": task["id"],
+                    "failures": ["The review reopened this task. An accepted edit is required."]}
+        failures = self.check(task, scene, world)
+        if not task["objects"]:
+            earlier = {row["id"]: row for row in self.tasks}
+            for task_id in task.get("after", []):
+                failures.extend(self.check(earlier[task_id], scene, world))
+        if not failures:
+            self.completed[task["id"]] = revision
+            self.repair_scopes.pop(task["id"], None)
+            self.repair_revisions.pop(task["id"], None)
+        return {"status": "rejected" if failures else "verified",
+                "task": task["id"], "failures": failures}
+
+    def recheck(self, scene, world):
+        """Check final relationships again after later tasks may have changed them."""
+        return {task["id"]: failures for task in self.tasks
+                if (failures := self.check(task, scene, world))}
+
+    def reopen(self, tasks, targets=None, revision=-1):
+        for task_id in tasks:
+            self.completed.pop(task_id, None)
+        if targets:
+            for task in self.tasks:
+                if task["id"] in tasks:
+                    self.repair_scopes[task["id"]] = [name for name in task["objects"] if name in targets]
+                    self.repair_revisions[task["id"]] = revision

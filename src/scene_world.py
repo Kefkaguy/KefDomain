@@ -4,11 +4,13 @@ import os
 import sqlite3
 import sys
 from collections import OrderedDict
+from contextlib import contextmanager, nullcontext
 from math import dist, isfinite, pi, sqrt
 from pathlib import Path
 from uuid import uuid4
 
 from src.scene_mesh import TriangleMesh, xyz
+from src.spatial_pages import SpatialPages
 
 
 def deep_size(value):
@@ -34,13 +36,15 @@ def deep_size(value):
 
 class SceneWorld:
     def __init__(self, path, *, max_cells=8192, max_resident_meshes=4, max_depth=16,
-                 max_mesh_bytes=128*1024**2, max_cell_bytes=8*1024**2, max_vdb_bytes=64*1024**2):
+                 max_mesh_bytes=128*1024**2, max_cell_bytes=8*1024**2, max_vdb_bytes=64*1024**2,
+                 max_page_bytes=0):
         if (type(max_cells) is not int or max_cells < 1
                 or type(max_resident_meshes) is not int or max_resident_meshes < 1
                 or type(max_depth) is not int or not 0 <= max_depth <= 24
                 or type(max_mesh_bytes) is not int or max_mesh_bytes < 1
                 or type(max_cell_bytes) is not int or max_cell_bytes < 1
-                or type(max_vdb_bytes) is not int or max_vdb_bytes < 1):
+                or type(max_vdb_bytes) is not int or max_vdb_bytes < 1
+                or type(max_page_bytes) is not int or max_page_bytes < 0):
             raise ValueError("Invalid resource limits")
         self.max_cells, self.max_meshes, self.max_depth = max_cells, max_resident_meshes, max_depth
         self.max_mesh_bytes, self.max_cell_bytes = max_mesh_bytes, max_cell_bytes
@@ -57,10 +61,12 @@ class SceneWorld:
         self.db.execute("""CREATE TABLE IF NOT EXISTS references_evidence (
             id TEXT PRIMARY KEY, payload TEXT NOT NULL)""")
         self.db.commit()
+        self.pages = SpatialPages(self.db, max_page_bytes) if max_page_bytes else None
         self.meshes, self.cells = OrderedDict(), OrderedDict()
         self.hits = self.misses = self.evictions = 0
         self._signed_key = self._signed_field = None
         self._signed_bytes = 0
+        self._batch_active = False
 
     def __enter__(self):
         return self
@@ -79,6 +85,32 @@ class SceneWorld:
         self.mesh_bytes = self.cell_bytes = 0
         self.db.close()
 
+    @contextmanager
+    def batch(self):
+        """Publish a synchronized mesh snapshot in one SQLite transaction."""
+        if self._batch_active:
+            raise RuntimeError("Scene batches cannot be nested")
+        self.db.execute("BEGIN IMMEDIATE")
+        self._batch_active = True
+        try:
+            with self.db:
+                yield
+        except BaseException:
+            self._clear_signed()
+            for key in list(self.meshes):
+                self._drop_mesh(key)
+            for key in list(self.cells):
+                self._drop_cell(key)
+            for key in list(self.vdb_fields):
+                self._drop_vdb(key)
+            raise
+        finally:
+            self._batch_active = False
+
+    def scene_revision(self):
+        """A cheap version token for read-only clients polling the live registry."""
+        return self.db.execute("SELECT COALESCE(SUM(revision), 0) FROM objects").fetchone()[0]
+
     def put_mesh(self, name, vertices, triangles, *, object_id=None, metadata=None):
         mesh = TriangleMesh(vertices, triangles)
         object_id = object_id or str(uuid4())
@@ -86,7 +118,7 @@ class SceneWorld:
             raise ValueError("Invalid object identity")
         geo = json.dumps({"vertices": mesh.vertices, "triangles": mesh.triangles}, allow_nan=False)
         metadata = json.dumps(metadata or {}, allow_nan=False, sort_keys=True)
-        with self.db:
+        with nullcontext() if self._batch_active else self.db:
             row = self.db.execute("SELECT revision, active, name, geometry, metadata FROM objects WHERE id=?",
                                   (object_id,)).fetchone()
             if row and not row[1]:
@@ -99,7 +131,9 @@ class SceneWorld:
                 ON CONFLICT(id) DO UPDATE SET name=excluded.name, revision=excluded.revision,
                 geometry=excluded.geometry, metadata=excluded.metadata""",
                             (object_id, name, revision, geo, metadata))
-        self.sleep(object_id)
+        self.sleep(object_id, persist=False)
+        if self.pages:
+            self.pages.discard(object_id, commit=not self._batch_active)
         self._retain((object_id, revision), mesh)
         return {"id": object_id, "revision": revision}
 
@@ -109,18 +143,27 @@ class SceneWorld:
                 for i, n, r, m in rows]
 
     def delete(self, object_id):
-        with self.db:
+        with nullcontext() if self._batch_active else self.db:
             result = self.db.execute("UPDATE objects SET active=0, geometry='', revision=revision+1 "
                                      "WHERE id=? AND active=1", (object_id,))
             if not result.rowcount:
                 raise KeyError(object_id)
-        self.sleep(object_id)
+        self.sleep(object_id, persist=False)
+        if self.pages:
+            self.pages.discard(object_id, commit=not self._batch_active)
 
-    def sleep(self, object_id, prefix=()):
+    def sleep(self, object_id, prefix=(), *, persist=True):
         """Drop a spatial subtree, or all derived data for the object."""
         if self._signed_key and self._signed_key[0] == object_id:
             self._clear_signed()
         keys = [k for k in self.cells if k[0] == object_id and k[2][:len(prefix)] == prefix]
+        if self.pages and persist and not prefix and keys:
+            revision = self.db.execute("SELECT revision FROM objects WHERE id=? AND active=1",
+                                       (object_id,)).fetchone()
+            if revision:
+                rows = [(key[2], self.cells[key]) for key in keys if key[1] == revision[0]]
+                if rows:
+                    self.pages.save(object_id, revision[0], rows)
         for key in keys:
             self._drop_cell(key)
         if not prefix:
@@ -174,6 +217,17 @@ class SceneWorld:
         self.meshes.move_to_end(key)
         return key, self.meshes[key]
 
+    def prefetch(self, object_id):
+        if not self.pages:
+            return 0
+        row = self.db.execute("SELECT revision FROM objects WHERE id=? AND active=1",
+                              (object_id,)).fetchone()
+        if not row:
+            raise KeyError(object_id)
+        for path, sample in self.pages.take(object_id, row[0]):
+            self._retain_cell((object_id, row[0], path), sample)
+        return sum(key[0] == object_id and key[1] == row[0] for key in self.cells)
+
     def inspect(self, object_id):
         key, mesh = self._mesh(object_id)
         lo, hi = mesh.bounds
@@ -211,9 +265,15 @@ class SceneWorld:
         self.misses += 1
         hit = mesh.nearest(center)
         sample = (hit["distance"], hit["normal_variation"], hit["feature_scale"])
+        self._retain_cell(key, sample)
+        return sample
+
+    def _retain_cell(self, key, sample):
+        if key in self.cells:
+            return
         size = deep_size((key, sample))
         if size > self.max_cell_bytes:
-            return sample
+            return
         if (self.cell_bytes + self._signed_bytes + size > self.max_cell_bytes
                 or len(self.cells) + self._signed_count() >= self.max_cells):
             self._clear_signed()
@@ -224,7 +284,6 @@ class SceneWorld:
         self.cells[key] = sample
         self.cell_sizes[key] = size
         self.cell_bytes += size
-        return sample
 
     def query(self, object_id, point, *, tolerance=0.01, adaptive=True, signed=False):
         """Bounded unsigned distance approximation; optional exact winding sign."""
@@ -232,6 +291,8 @@ class SceneWorld:
         if not isfinite(tolerance) or tolerance <= 0:
             raise ValueError("Tolerance must be finite and positive")
         key, mesh = self._mesh(object_id)
+        if self.pages and not any(k[0] == object_id and k[1] == key[1] for k in self.cells):
+            self.prefetch(object_id)
         lo, hi = mesh.bounds
         center = tuple((a+b)/2 for a, b in zip(lo, hi))
         half = max(max(b-a for a, b in zip(lo, hi))/2, mesh.epsilon)
@@ -273,6 +334,8 @@ class SceneWorld:
                 or type(max_samples) is not int or not 1 <= max_samples <= 4096):
             raise ValueError("Invalid scan budget")
         key, mesh = self._mesh(object_id)
+        if self.pages and not any(k[0] == object_id and k[1] == key[1] for k in self.cells):
+            self.prefetch(object_id)
         lo, hi = mesh.bounds
         center = tuple((a+b)/2 for a, b in zip(lo, hi))
         half = max(max(b-a for a, b in zip(lo, hi))/2, mesh.epsilon)
@@ -432,6 +495,8 @@ class SceneWorld:
                 "estimated_cell_bytes": self.cell_bytes + self._signed_bytes, "estimated_mesh_bytes": self.mesh_bytes,
                 "cell_byte_budget": self.max_cell_bytes, "mesh_byte_budget": self.max_mesh_bytes,
                 "vdb_bytes": self.vdb_bytes, "vdb_byte_budget": self.max_vdb_bytes,
+                "page_bytes": self.pages.bytes() if self.pages else 0,
+                "page_byte_budget": self.pages.budget if self.pages else 0,
                 "hits": self.hits, "misses": self.misses, "evictions": self.evictions}
 
     def export(self, path):
