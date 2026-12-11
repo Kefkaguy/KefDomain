@@ -290,7 +290,7 @@ def run(args):
                                 "For support, optional uv:[u,v] in 0..1 sets relative XY on the lower object footprint; "
                                 "the engine solves height from the actual surface. Do not guess support Z. "
                                 "Contact endpoints and support upper/lower MUST be exact names from task objects, NOT task IDs, labels, or invented names. "
-                                "Declare each object in objects before referring to it; the host schedules valid forward contacts. "
+                                "Declare every referenced object in some task objects list; the host schedules valid forward contacts. "
                                 "Support means upper rests on lower; do not assign support to a freely floating object. "
                                 "min_ratio is positive (e.g. 0.3 for a shallow slab, 2 for a tall column). "
                                 "Only add constraints that express the goal. Keep the plan compact; omit build only when the task needs further observation. "
@@ -470,14 +470,14 @@ def run(args):
                                                "source": "host" if auto_finish or auto_build is not None else "model",
                                                "feedback": bounded(feedback)})
                     write_json(output / "v2-report.json", report)
-                    if not direct and plan is None and isinstance(feedback, dict) and feedback.get("status") == "rejected":
+                    if transport_failures >= 3:
+                        report.update(status="model_unavailable", reason=feedback["detail"])
+                        break
+                    if not transport_failures and not direct and plan is None and isinstance(feedback, dict) and feedback.get("status") == "rejected":
                         planning_failures += 1
                         if planning_failures >= 3:
                             report.update(status="planning_failed", reason=feedback.get("detail", "Invalid plan"))
                             break
-                    if transport_failures >= 3:
-                        report.update(status="model_unavailable", reason=feedback["detail"])
-                        break
                 else:
                     report["status"] = "turn_limit_reached"
     except Exception as exc:

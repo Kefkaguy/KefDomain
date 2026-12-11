@@ -58,6 +58,21 @@ def schedule_relationships(tasks):
             owner.setdefault(part, name)
             previous[part] = name
 
+    moves = []
+
+    def resolve_endpoint(value, task):
+        if value in owner:
+            return value
+        # A singleton task ID or uniquely case-matched object is unambiguous.
+        candidates = {part for part in owner if part.casefold() == value.casefold()}
+        if value in by_id and len(by_id[value]["objects"]) == 1:
+            candidates.add(by_id[value]["objects"][0])
+        if len(candidates) == 1:
+            actual = next(iter(candidates))
+            moves.append({"kind":"endpoint_alias","task":task,"from":value,"to":actual})
+            return actual
+        return value
+
     def endpoints(a,b,kind,task):
         unknown = sorted({a,b} - owner.keys())
         if a == b or unknown:
@@ -70,12 +85,14 @@ def schedule_relationships(tasks):
     for task in tasks:
         name = task["id"]
         for relation in task.pop("contact", []):
-            a,b = relation["objects"]
+            a,b = (resolve_endpoint(v,name) for v in relation["objects"])
             endpoints(a,b,"contact",name)
+            relation["objects"] = [a,b]
             contacts.append((name,relation))
         for rule in task.pop("support", []):
-            upper,lower = rule["upper"],rule["lower"]
+            upper,lower = (resolve_endpoint(rule[k],name) for k in ("upper","lower"))
             endpoints(upper,lower,"support",name)
+            rule.update(upper=upper,lower=lower)
             target = name if upper in task["objects"] else owner[upper]
             prerequisite = owner[lower]
             if prerequisite != target:
@@ -105,7 +122,6 @@ def schedule_relationships(tasks):
         done.add(name)
         ordered.append(by_id[name])
     positions = {task["id"]: i for i,task in enumerate(ordered)}
-    moves = []
     for name,relation in contacts:
         a,b = relation["objects"]
         target = max((name,owner[a],owner[b]), key=positions.get)

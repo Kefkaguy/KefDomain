@@ -38,3 +38,13 @@ The live model's ability to propose a good blueprint, semantic relationship
 coverage, arbitrary field optimization, scene aesthetics, complex support
 geometry, camera/lighting creation and runtime improvement remain separate
 acceptance gates. These are not claimed solved by the new implementation.
+
+## Planning regression correction
+
+The scheduler resolves uniquely identifiable object aliases, defers valid forward
+contacts to an executable milestone, and orders support prerequisites before the
+upper object. Ratios may be any positive value in the allowed range, including
+shallow objects. Unknown or ambiguous endpoints and cycles are explicitly
+rejected; no declared constraint is silently discarded. The report records
+relationship moves and planning failures. After three rejected initial plans,
+the runner reports planning_failed rather than consuming the full turn budget.

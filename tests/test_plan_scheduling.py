@@ -49,3 +49,16 @@ def test_duplicate_contact_is_deduplicated_without_weakening_tolerance():
     strict = {"objects":["A","B"],"tolerance":.001}
     p = plan(task("a","A",contact=[rel]),task("b","B",contact=[rel,strict]))
     assert p.tasks[1]["contact"] == [rel,strict]
+
+def test_unique_task_alias_and_case_match_are_resolved():
+    rel = {"objects":["base","COLUMN"],"tolerance":.01}
+    p = plan(task("base","Foundation",contact=[rel]),task("post","Column"))
+    assert p.tasks[1]["contact"] == [{"objects":["Foundation","Column"],"tolerance":.01}]
+    assert sum(r["kind"] == "endpoint_alias" for r in p.relationship_moves) == 2
+
+
+def test_ambiguous_task_alias_is_rejected():
+    base = task("base","A")
+    base["objects"].append("B")
+    with pytest.raises(ValueError,match="unknown=.*base"):
+        plan(base,task("post","C",contact=[{"objects":["base","C"],"tolerance":.01}]))
