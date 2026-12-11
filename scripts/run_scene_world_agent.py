@@ -92,6 +92,8 @@ def bounded(value, limit=16000):
 
 def compact_feedback(feedback):
     """Keep actionable failures visible; full certificates remain in the run report."""
+    if not isinstance(feedback, dict):
+        return feedback
     result = {k:v for k,v in feedback.items() if k not in {"geometry_contracts","task_check"}}
     if "geometry_contracts" in feedback:
         result["geometry_contracts"] = {name:{k:row.get(k) for k in
