@@ -228,17 +228,33 @@ class SceneWorld:
             self._retain_cell((object_id, row[0], path), sample)
         return sum(key[0] == object_id and key[1] == row[0] for key in self.cells)
 
-    def inspect(self, object_id):
+    def certify(self, object_id, *, kind="solid", pair_budget=50000):
+        from src.geometry_contracts import certify_mesh
+
+        key, mesh = self._mesh(object_id)
+        return dict(certify_mesh(mesh, kind, pair_budget=pair_budget), id=object_id, revision=key[1])
+
+    def inspect(self, object_id, *, certify=False, kind="solid"):
         key, mesh = self._mesh(object_id)
         lo, hi = mesh.bounds
-        return {"id": object_id, "revision": key[1], "bounds": mesh.bounds,
+        result = {"id": object_id, "revision": key[1], "bounds": mesh.bounds,
                 "dimensions": tuple(b-a for a, b in zip(lo, hi)),
                 "vertices": len(mesh.vertices), "triangles": len(mesh.triangles),
                 "closed_oriented_edges": mesh.closed_oriented,
                 "backend": "cpp" if mesh.native else "python",
                 "surface_area": mesh.area,
                 "volume_estimate": abs(mesh.oriented_volume) if mesh.closed_oriented else None,
-                "solid_validity_certified": False}
+                "solid_validity_certified": False,
+                "solid_validity_status": "not_checked",
+                "certification_hint": "Use certify or inspect_object(certify=true) for bounded solid certification"}
+        if certify:
+            certificate = self.certify(object_id, kind=kind)
+            result.update(solid_validity_certified=certificate["solid_validity_certified"],
+                          solid_validity_status=certificate["status"] if kind == "solid" else "not_applicable",
+                          surface_validity_certified=certificate["surface_validity_certified"],
+                          geometry_kind=kind, geometry_validity_status=certificate["status"],
+                          certification=certificate)
+        return result
 
     def geometry(self, object_id):
         _, mesh = self._mesh(object_id)

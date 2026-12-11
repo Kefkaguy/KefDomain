@@ -39,6 +39,7 @@ class Transactions:
         self.accepted = None
         self.retired_ids = set()
         self.revision = 0
+        self.geometry_contracts = {}
 
     def time_left(self):
         return max(0., self.deadline - monotonic())
@@ -102,6 +103,9 @@ class Transactions:
                 or digest(directory / "preview.png") != result.get("preview_sha256")):
             raise RuntimeError("Candidate checkpoint lineage or content changed")
         record = {"revision": revision, "parent_sha256": expected_parent,
+                  "geometry_state": "contract_checked_intermediate" if result.get("geometry_contracts")
+                                    else "intermediate_unverified",
+                  "geometry_contracts": result.get("geometry_contracts", {}),
                   "checkpoint_sha256": result["checkpoint_sha256"],
                   "preview_sha256": result["preview_sha256"],
                   "scene": str(scene_file.relative_to(self.output)),
@@ -170,7 +174,8 @@ class Transactions:
         return chosen
 
     def candidate(self, proposal):
-        return self.worker({"mode": "apply", "decision": proposal, "revision": self.revision},
+        return self.worker({"mode": "apply", "decision": proposal, "revision": self.revision,
+                            "geometry_contracts": self.geometry_contracts},
                            self.accepted["file"])
 
     def ground(self, points):

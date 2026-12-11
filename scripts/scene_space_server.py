@@ -28,6 +28,7 @@ def workspace_state(world, run_directory):
 
     report = read("v2-report.json")
     accepted = read("accepted.json")
+    milestones = read("milestones.json")
     if report:
         revisions = {}
         for row in report["attempts"]:
@@ -38,7 +39,12 @@ def workspace_state(world, run_directory):
                                 for key, action in revisions.items()]}
     return {"objects": world.objects(), "revision": world.scene_revision(),
             "report": report, "accepted_revision": accepted["revision"] if accepted else None,
-            "plan": read("construction-plan.json"), "resources": world.stats()}
+            "plan": read("construction-plan.json"), "resources": world.stats(),
+            "geometry_state": (milestones["state"] if milestones and accepted
+                               and milestones.get("checkpoint_sha256") == accepted["checkpoint_sha256"]
+                               else "intermediate_unverified"),
+            "checkpoint_geometry_state": accepted.get("geometry_state", "intermediate_unverified") if accepted
+                                         else "intermediate_unverified"}
 
 
 def handler(world, run_directory=None, runs=None, *, page_mib=0, stack=None):

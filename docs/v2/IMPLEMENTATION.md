@@ -17,6 +17,9 @@ Open `http://127.0.0.1:8765`. The loopback workspace provides selection, shaded 
 
 ## Agent workflow
 
+See [Geometry contracts](GEOMETRY_CONTRACTS.md) for the solid/surface policy,
+pre-publication validation, certification scope, checkpoint states and repair tools.
+
 The runner decomposes the goal into ordered construction tasks, records the plan in
 `construction-plan.json`, and checks each task after accepted geometry changes. Tasks
 can require visible meshes, closed outward winding, assigned materials, and measured

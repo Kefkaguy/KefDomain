@@ -12,6 +12,7 @@ TASK = record({
 }, {
     "after": array(ID, 0, 8),
     "parent": ID,
+    "geometry": array(record({"object": ID, "kind": enum("solid", "surface")}), 0, 12),
     "closed": array(ID, 0, 12),
     "material": array(ID, 0, 12),
     "contact": array(record({"objects": array(ID, 2, 2),
@@ -30,6 +31,7 @@ class ConstructionPlan:
             raise ValueError(f"Plan revision must be {revision}")
         self.tasks = deepcopy(proposal["tasks"])
         earlier, objects = set(), set()
+        self.contracts = {}
         for task in self.tasks:
             name = task["id"]
             parts = task["objects"]
@@ -41,6 +43,21 @@ class ConstructionPlan:
                 raise ValueError(f"{name}: duplicate object names")
             if not parts and not (after or task.get("contact")):
                 raise ValueError(f"{name}: an assembly-only task needs dependencies or measured contact")
+            explicit = task.get("geometry", [])
+            if (len({row["object"] for row in explicit}) != len(explicit)
+                    or any(row["object"] not in parts for row in explicit)):
+                raise ValueError(f"{name}: geometry contracts require distinct task object names")
+            kinds = {row["object"]: row["kind"] for row in explicit}
+            normalized = []
+            for part in parts:
+                kind = kinds.get(part, self.contracts.get(part, "solid"))
+                if part in self.contracts and self.contracts[part] != kind:
+                    raise ValueError(f"{part}: conflicting geometry contracts between tasks")
+                if part in task.get("closed", []) and kind != "solid":
+                    raise ValueError(f"{part}: closed requirement conflicts with surface contract")
+                self.contracts[part] = kind
+                normalized.append({"object": part, "kind": kind})
+            task["geometry"] = normalized
             for field in ("closed", "material"):
                 if set(task.get(field, [])) - set(parts):
                     raise ValueError(f"{name}: {field} must refer to this task's objects")
@@ -53,6 +70,7 @@ class ConstructionPlan:
         self.completed = {}
         self.repair_scopes = {}
         self.repair_revisions = {}
+        self.last_diagnostics = {}
 
     @property
     def active(self):
@@ -61,6 +79,7 @@ class ConstructionPlan:
     def snapshot(self):
         active = self.active
         return {"tasks": self.tasks, "completed": self.completed,
+                "geometry_contracts": self.contracts,
                 "active": active["id"] if active else None,
                 "active_objects": self.allowed(active) if active else []}
 
@@ -82,7 +101,9 @@ class ConstructionPlan:
 
     def check(self, task, scene, world):
         failures = []
+        ids = {obj["metadata"].get("native_id", obj["name"]): obj["id"] for obj in world.objects()}
         for name in task["objects"]:
+            self.last_diagnostics.pop(name, None)
             row = scene.get(name, {})
             geometry = row.get("evaluated", {})
             if row.get("hidden") or not geometry.get("triangles"):
@@ -90,14 +111,17 @@ class ConstructionPlan:
                 continue
             if geometry["degenerate_triangles"] or geometry["nonmanifold_edges"]:
                 failures.append(f"{name}: degenerate triangles or nonmanifold edges")
-            if name in task.get("closed", []) and (
-                not geometry["closed_oriented"] or (geometry["signed_volume"] or 0) <= 0
-            ):
-                failures.append(f"{name}: expected a closed outward-oriented mesh")
+            if name in ids:
+                certificate = world.certify(ids[name], kind=self.contracts[name])
+                self.last_diagnostics[name] = certificate
+                if certificate["status"] != "certified":
+                    failures.append(f"{name}: {certificate['status']} {self.contracts[name]} contract — "
+                                    + "; ".join(certificate["failures"]))
+            else:
+                failures.append(f"{name}: geometry not synchronized; certification unavailable")
             if name in task.get("material", []) and not row.get("assigned_colors", row["materials"]):
                 failures.append(f"{name}: missing material")
         if not failures and task.get("contact"):
-            ids = {obj["metadata"].get("native_id"): obj["id"] for obj in world.objects()}
             for relation in task["contact"]:
                 a, b = relation["objects"]
                 if a not in ids or b not in ids:
@@ -127,12 +151,20 @@ class ConstructionPlan:
             self.repair_scopes.pop(task["id"], None)
             self.repair_revisions.pop(task["id"], None)
         return {"status": "rejected" if failures else "verified",
-                "task": task["id"], "failures": failures}
+                "task": task["id"], "failures": failures,
+                "diagnostics": {name: self.last_diagnostics[name] for name in task["objects"]
+                                if name in self.last_diagnostics}}
 
     def recheck(self, scene, world):
         """Check final relationships again after later tasks may have changed them."""
         return {task["id"]: failures for task in self.tasks
                 if (failures := self.check(task, scene, world))}
+
+    def refresh_completed(self, scene, world):
+        stale = {task["id"]: failures for task in self.tasks if task["id"] in self.completed
+                 if (failures := self.check(task, scene, world))}
+        self.reopen(stale)
+        return stale
 
     def reopen(self, tasks, targets=None, revision=-1):
         for task_id in tasks:

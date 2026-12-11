@@ -5,6 +5,7 @@ const selection = byId("objects");
 let viewport = { yaw: .6, pitch: .5, zoom: 1 };
 let meshes = [];
 let revision = null;
+let contracts = {};
 let overlay = null;
 let drag = null;
 
@@ -108,6 +109,7 @@ async function refresh() {
   try {
     const state = await get("/api/workspace");
     const { report, plan } = state;
+    contracts = plan?.geometry_contracts || {};
     byId("authoring").hidden = !state.authoring;
     byId("start").disabled = state.running;
     const source = byId("source");
@@ -119,7 +121,7 @@ async function refresh() {
     if (options.some(id => String(id) === previousSource)) source.value = previousSource;
     byId("status").textContent = `${state.objects.length} meshes`;
     byId("progress").textContent = state.job_error || (report
-      ? `${report.status.replaceAll("_", " ")} · revision ${state.accepted_revision ?? 0}`
+      ? `${report.status.replaceAll("_", " ")} · revision ${state.accepted_revision ?? 0} · ${state.geometry_state.replaceAll("_", " ")}`
       : state.running ? "Starting local construction…" : "Waiting for a construction run.");
     list("tasks", (plan?.tasks || []).map(task =>
       `${Object.hasOwn(plan.completed, task.id) ? "Verified" : plan.active === task.id ? "Active" : "Pending"} · ${task.goal}`));
@@ -164,7 +166,9 @@ byId("construct").onsubmit = action(async () => {
   byId("start").disabled = true;
   await refresh();
 });
-byId("inspect").onclick = action(async () => show(await tool("inspect_object", selectedArgs())));
+byId("inspect").onclick = action(async () => show(await tool("inspect_object", {
+  ...selectedArgs(), certify: true, kind: contracts[selection.selectedOptions[0]?.textContent] || "solid",
+})));
 byId("graph").onclick = action(async () => show(await tool("scene_graph", { max_pairs: 16 })));
 byId("probe").onsubmit = action(async () => {
   const point = byId("xyz").value.split(",").map(value => Number(value.trim()));

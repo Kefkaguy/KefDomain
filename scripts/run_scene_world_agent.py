@@ -163,6 +163,7 @@ def run(args):
         sync(tx, database, str(output))
         report["syncs"] += 1
         if plan:
+            tx.geometry_contracts = dict(plan.contracts)
             write_json(output / "construction-plan.json", plan.snapshot())
         with SceneWorld(database, max_page_bytes=getattr(args, "page_mib", 32) * 1024**2) as world:
             tools = SpatialTools(world)
@@ -234,6 +235,9 @@ def run(args):
                                 "include all parts and their finish, and use only essential contact checks. "
                                 "Example task: {\"id\":\"base\",\"goal\":\"Build base\",\"objects\":[\"Base\"],"
                                 "\"strategy\":\"mesh\",\"closed\":[\"Base\"],\"material\":[\"Base\"]}. "
+                                "All meshes default to solid geometry contracts. For an intentional sheet, "
+                                "declare geometry:[{object:'Name',kind:'surface'}]. Solids require a single "
+                                "closed outward manifold component certified before saving. "
                                 "Use arrays of names for closed and material. Empty objects are allowed "
                                 "only for an assembly check with dependencies or measured contact. "
                                 "Do not issue execute before the plan is accepted.\n"
@@ -245,8 +249,10 @@ def run(args):
                                 "A successful geometry edit automatically checks the active task. "
                                 "Use {action:'verify',revision,task:'task ID'} to check it without editing. "
                                 "Use the latest active task. After all tasks, request finish. "
-                                "Use recalculate_normals to fix only face orientation. For malformed "
-                                "topology, replace_mesh can repair geometry under the existing name.\n"
+                                "Use recalculate_normals to fix only face orientation. repair_mesh can remove "
+                                "unused vertices and fill simple holes with fill_holes=true. Ambiguous "
+                                "nonmanifold topology needs replace_mesh under the existing name. "
+                                "Read geometry_contracts diagnostics and never mark an invalid mesh complete.\n"
                             )
                     if evidence:
                         prompt += (f"Reference evidence: {bounded(evidence.report())}\n"
@@ -277,6 +283,7 @@ def run(args):
                             if plan is not None:
                                 raise ValueError("A construction plan already exists; follow the active task")
                             plan = ConstructionPlan(item, before)
+                            tx.geometry_contracts = dict(plan.contracts)
                             feedback = {"status": "planned", "task": plan.active["id"]}
                         elif action == "verify" and plan:
                             feedback = plan.verify(item, before, scene, world)
@@ -367,6 +374,7 @@ def run(args):
                             world.sleep(obj["id"], persist=False)
                         if plan and plan.active:
                             current_scene = tx.accepted["result"]["scene"]["objects"]
+                            feedback["invalidated_milestones"] = plan.refresh_completed(current_scene, world)
                             task = plan.active["id"]
                             verification = plan.verify({"action": "verify", "revision": tx.revision,
                                                         "task": task}, tx.revision, current_scene, world)
@@ -376,6 +384,11 @@ def run(args):
                                     "result": bounded(feedback, 500)})
                     if plan:
                         write_json(output / "construction-plan.json", plan.snapshot())
+                        write_json(output / "milestones.json", {
+                            "checkpoint_revision": tx.revision, "completed": plan.completed,
+                            "state": "milestones_verified" if plan.active is None else "construction_in_progress",
+                            "checkpoint_sha256": tx.accepted["sha256"],
+                        })
                     report["attempts"].append({"turn": turn, "action": action, "revision": tx.revision,
                                                "feedback": bounded(feedback)})
                     write_json(output / "v2-report.json", report)
@@ -392,6 +405,8 @@ def run(args):
         report["accepted_revision"] = tx.revision
         report["budget"] = tx.budget()
         report["reviews"] = reviews
+        report["geometry_state"] = ("milestones_verified" if plan and plan.active is None
+                                    else "intermediate_unverified")
         if monitor:
             report["resources"] = monitor.summary()
         write_json(output / "v2-report.json", report)

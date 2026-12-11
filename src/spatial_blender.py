@@ -413,6 +413,43 @@ def apply(step):
             obj.data.materials.append(material)
             for face in faces:
                 face.material_index = len(obj.data.materials) - 1
+        elif op == "repair_mesh":
+            bm = bmesh.new()
+            try:
+                bm.from_mesh(obj.data)
+                bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context="VERTS")
+                if any(len(edge.link_faces) > 2 for edge in bm.edges):
+                    raise Rejected("nonmanifold_edges", "Rebuild ambiguous edge connectivity with replace_mesh")
+                if p.get("fill_holes", False):
+                    boundary = [edge for edge in bm.edges if edge.is_boundary]
+                    graph = {}
+                    for edge in boundary:
+                        for vertex in edge.verts:
+                            graph.setdefault(vertex, set()).add(edge.other_vert(vertex))
+                    if any(len(neighbors) != 2 for neighbors in graph.values()):
+                        raise Rejected("ambiguous_boundary", "Hole filling requires simple boundary loops")
+                    unseen = set(graph)
+                    count = 0
+                    while unseen:
+                        stack, visited = [unseen.pop()], set()
+                        while stack:
+                            vertex = stack.pop()
+                            if vertex not in visited:
+                                visited.add(vertex)
+                                unseen.discard(vertex)
+                                stack.extend(graph[vertex] - visited)
+                        count += 1
+                        if len(visited) > 32 or count > 16:
+                            raise Rejected("resource_limit", "Hole repair permits 16 loops of at most 32 vertices")
+                    if boundary:
+                        bmesh.ops.holes_fill(bm, edges=boundary, sides=32)
+                    if any(edge.is_boundary for edge in bm.edges):
+                        raise Rejected("open_solid", "Some boundaries could not be filled")
+                bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+                bm.to_mesh(obj.data)
+                obj.data.update()
+            finally:
+                bm.free()
         elif op == "recalculate_normals":
             bm = bmesh.new()
             try:

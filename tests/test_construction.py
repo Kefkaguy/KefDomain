@@ -102,11 +102,12 @@ def test_planned_blender_run_and_multiview_repair(monkeypatch, tmp_path):
     responses = iter([
         {"action": "plan", "revision": 0, "tasks": [task]},
         execute(0, ("mesh", tetrahedron), ("material", {"target": "Base", "rgba": [1, 0, 0, 1]})),
-        execute(1, ("recalculate_normals", {"target": "Base"})),
-        {"action": "finish", "revision": 2, "reason": "Base complete"},
+        execute(0, ("mesh", {**tetrahedron, "faces": [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]}),
+                ("material", {"target": "Base", "rgba": [1, 0, 0, 1]})),
+        {"action": "finish", "revision": 1, "reason": "Base complete"},
         {"action": "review", "verdict": "revise", "reason": "Set a blue finish", "objects": ["Base"]},
-        execute(2, ("material", {"target": "Base", "rgba": [0, 0, 1, 1]})),
-        {"action": "finish", "revision": 3, "reason": "Color corrected"},
+        execute(1, ("material", {"target": "Base", "rgba": [0, 0, 1, 1]})),
+        {"action": "finish", "revision": 2, "reason": "Color corrected"},
         {"action": "review", "verdict": "pass", "reason": "Blue base visible", "objects": []},
     ])
 
@@ -128,14 +129,18 @@ def test_planned_blender_run_and_multiview_repair(monkeypatch, tmp_path):
         worker_seconds=30, worker_calls=8,
     ))
     assert result["status"] == "passed_visual_review"
-    assert result["accepted_revision"] == 3
-    assert result["syncs"] == 4
+    assert result["accepted_revision"] == 2
+    assert result["syncs"] == 3
+    rejected = json.loads(result["attempts"][1]["feedback"])
+    assert rejected["code"] == "geometry_contract"
+    assert rejected["geometry_contracts"]["Base"]["status"] == "invalid"
+    assert result["attempts"][1]["revision"] == 0
     assert [row["verdict"] for row in result["reviews"]] == ["revise", "pass"]
-    assert json.loads((output / "construction-plan.json").read_text())["completed"] == {"base": 3}
+    assert json.loads((output / "construction-plan.json").read_text())["completed"] == {"base": 2}
     workspace = WorkspaceRuns(Path.cwd(), None)
     assert workspace.source_for(output, 0).parent.name == "candidate-001"
-    assert workspace.source_for(output, 2).parent.name == "candidate-003"
-    assert workspace.source_for(output, 3).parent.name == "candidate-004"
+    assert workspace.source_for(output, 1).parent.name == "candidate-003"
+    assert workspace.source_for(output, 2).parent.name == "candidate-004"
 
 
 @pytest.mark.skipif(not os.getenv("KEFDOMAIN_BLENDER"), reason="Requires Blender")

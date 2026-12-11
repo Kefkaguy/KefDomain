@@ -1,6 +1,6 @@
 """Model-independent, read-only spatial tools with explicit mutation approval."""
-from src.scene_world import SceneWorld
 from src.scene_intelligence import SceneIntelligence
+from src.scene_world import SceneWorld
 
 
 class SpatialTools:
@@ -11,7 +11,9 @@ class SpatialTools:
     @staticmethod
     def catalog():
         return {
-            "list_objects": {}, "inspect_object": {"object_id": "string"},
+            "list_objects": {}, "inspect_object": {"object_id": "string", "certify": "optional boolean",
+                                                  "kind": "solid or surface"},
+            "certify": {"object_id": "string", "kind": "solid or surface", "pair_budget": "0..500000"},
             "probe": {"object_id": "string", "point": "XYZ", "tolerance": "positive number"},
             "surface": {"object_id": "string", "point": "XYZ"},
             "signed_probe": {"object_id": "string", "point": "XYZ", "tolerance": "positive number"},
@@ -70,7 +72,13 @@ class SpatialTools:
         if name == "stats":
             return self.world.stats()
         if name == "inspect_object":
-            return self.world.inspect(args["object_id"])
+            if type(args.get("certify", False)) is not bool:
+                raise ValueError("certify must be a boolean")
+            return self.world.inspect(args["object_id"], certify=args.get("certify", False),
+                                       kind=args.get("kind", "solid"))
+        if name == "certify":
+            return self.world.certify(args["object_id"], kind=args.get("kind", "solid"),
+                                      pair_budget=args.get("pair_budget", 50000))
         if name == "probe":
             return self.world.query(args["object_id"], args["point"],
                                     tolerance=args.get("tolerance", 0.01),

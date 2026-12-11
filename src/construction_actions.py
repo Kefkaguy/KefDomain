@@ -70,7 +70,7 @@ class ObjectNames:
 
 
 def summarize_batch(result):
-    keys = ("status", "code", "detail", "operation_index", "revision")
+    keys = ("status", "code", "detail", "operation_index", "revision", "geometry_contracts")
     summary = {key: result[key] for key in keys if key in result}
     if result["status"] == "accepted":
         summary["changed"] = {name: row["status"] for name, row in result["changes"].items()}

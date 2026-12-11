@@ -166,6 +166,7 @@ def execute(job, directory):
     index = None
     completed = []
     assembly = None
+    contract_reports = {}
     try:
         if job["mode"] in {"seed", "reconstruct"}:
             seed_scene()
@@ -200,6 +201,18 @@ def execute(job, directory):
             changes = enforce(before, after, previous, current, constraints, affected)
             if affected and not changes:
                 raise Rejected("no_change", "Batch did not produce a measured change")
+            from src.geometry_contracts import certify_mesh
+            from src.scene_mesh import TriangleMesh
+
+            for name, kind in job.get("geometry_contracts", {}).items():
+                if name in changes and name in current:
+                    mesh = current[name][1]
+                    certificate = certify_mesh(TriangleMesh(mesh.points, mesh.triangles), kind)
+                    contract_reports[name] = certificate
+                    if certificate["status"] != "certified":
+                        raise Rejected("geometry_contract",
+                                       f"{name}: {certificate['status']} {kind} — " +
+                                       "; ".join(certificate["failures"]))
         camera = camera_settings(after)
         if job["mode"] in {"reconstruct", "reference_baseline"}:
             from src.reference_blender import assemble, ray_measure
@@ -240,9 +253,11 @@ def execute(job, directory):
         elif job["spec"].get("whole_scene_volumes") or job["spec"].get("semantic_assembly"):
             preview(camera_settings(after, (4., -.5, 2.)), directory / "alternate.png")
         write(path, {"status": "accepted", "scene": after, "camera": camera,
+                     "geometry_contracts": contract_reports,
                      "operations": completed, "changes": changes, **({"assembly": assembly} if assembly else {})})
     except (ValueError, RuntimeError, OverflowError) as exc:
         write(path, {"status": "rejected", "code": getattr(exc, "code", "geometry_error"),
+                     "geometry_contracts": contract_reports,
                      "detail": str(exc)[:700], "operation_index": index,
                      "discarded_operations": completed, **({"assembly": assembly} if assembly else {})})
 

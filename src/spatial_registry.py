@@ -132,6 +132,11 @@ OPERATIONS = {
     "recalculate_normals": Operation("Reorient faces on a closed solid", record({"target": ID}),
         "Closed manifold edges; no shape keys", "Recalculate consistent face winding",
         "Closed orientation with positive signed volume"),
+    "repair_mesh": Operation("Remove unused vertices and optionally fill simple holes", record(
+        {"target": ID}, {"fill_holes": BOOL}),
+        "No nonmanifold edges; each boundary must be a simple loop with at most 32 vertices",
+        "Remove vertices without faces, fill requested holes, recalculate winding",
+        "No unused vertices; hole filling closes all boundaries; geometry contracts still apply"),
     "join": Operation("Append source base mesh into the target coordinate system", record(
         {"target": ID, "source": ID}), "Distinct undecorated base meshes", "Append geometry; keep source",
         "Target gains source vertices"),
