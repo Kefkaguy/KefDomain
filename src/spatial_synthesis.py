@@ -44,3 +44,11 @@ def support_offset(upper, lower_vertices, lower_triangles, *, max_work=2000000):
     if not gaps:
         raise ValueError("No supporting surface below object footprint")
     return max(gaps)
+
+def footprint_shift(upper, lower, uv):
+    """Translate bounding-box XY center to normalized coordinates of a supporting mesh."""
+    if not upper or not lower:
+        raise ValueError("Footprint placement needs nonempty meshes")
+    return tuple(min(p[k] for p in lower) + uv[k]*(max(p[k] for p in lower)-min(p[k] for p in lower))
+                 - (min(p[k] for p in upper)+max(p[k] for p in upper))/2
+                 for k in (0,1))

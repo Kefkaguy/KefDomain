@@ -90,6 +90,20 @@ def bounded(value, limit=16000):
     return json.dumps({"truncated": True, "preview": raw[:limit]})
 
 
+def compact_feedback(feedback):
+    """Keep actionable failures visible; full certificates remain in the run report."""
+    result = {k:v for k,v in feedback.items() if k not in {"geometry_contracts","task_check"}}
+    if "geometry_contracts" in feedback:
+        result["geometry_contracts"] = {name:{k:row.get(k) for k in
+            ("status","failures","repair_hints","intersection_triangles") if k in row}
+            for name,row in feedback["geometry_contracts"].items()}
+    if "task_check" in feedback:
+        result["task_check"] = {k:v for k,v in feedback["task_check"].items() if k != "diagnostics"}
+    if "diagnostics" in result:
+        result.pop("diagnostics")
+    return result
+
+
 def run(args):
     from collections import deque
 
@@ -127,6 +141,8 @@ def run(args):
     history = deque(maxlen=5)
     rejections = {}
     reviews = []
+    automatic_attempted = set()
+    model_turns = 0
     max_tokens = getattr(args, "max_response_tokens", 2000)
     if not 256 <= max_tokens <= 8192:
         raise ValueError("Response token budget must be 256..8192")
@@ -192,9 +208,12 @@ def run(args):
             feedback = {}
             transport_failures = 0
             with runtime:
-                for turn in range(args.turns + 1):
+                # Automatic blueprint batches and final review do not consume a model turn.
+                # At most 16 distinct tasks can supply one automatic batch each.
+                for turn in range(args.turns + 20):
                     auto_finish = plan is not None and plan.active is None
-                    if turn == args.turns and not auto_finish:
+                    auto_build = plan.automatic_proposal(tx.revision, automatic_attempted) if plan else None
+                    if model_turns >= args.turns and not auto_finish and auto_build is None:
                         report["status"] = "turn_limit_reached"
                         break
                     if monitor and minimum_ram and monitor.below_minimum():
@@ -242,7 +261,7 @@ def run(args):
                               f"Objects: {bounded(summaries)}\nSpatial tools: {bounded(tools.catalog())}\n"
                               f"Current semantic knowledge: {bounded(tools.intelligence.knowledge(limit=12), 4000)}\n"
                               f"Geometry operations: {prompt_catalog()}\n"
-                              f"Previous feedback: {bounded(feedback, 3000)}\n"
+                              f"Previous feedback: {bounded(compact_feedback(feedback), 3000)}\n"
                               f"Recent action results: {bounded(list(history), 2400)}\n")
                     if not direct:
                         if plan is None:
@@ -261,11 +280,17 @@ def run(args):
                                 "closed outward manifold component certified before saving. "
                                 "Use arrays of names for closed and material. Empty objects are allowed "
                                 "only for an assembly check with dependencies or measured contact. "
+                                "Include build:[{op,params},...] of 1..4 complete mathematical operations per task whenever possible. "
+                                "The host executes these without asking you again. Use create/mesh with rgba to combine creation and coloring. "
+                                "Prefer profile/sections or path/radii instead of raw face indices. "
+                                "For support, optional uv:[u,v] in 0..1 sets relative XY on the lower object footprint; "
+                                "the engine solves height from the actual surface. Do not guess support Z. "
+                                "Keep the plan compact; omit build only when the task needs further observation. "
                                 "Do not issue execute before the plan is accepted.\n"
                             )
                         else:
                             prompt += (
-                                f"Construction plan: {bounded(plan.snapshot(), 9500)}\n"
+                                f"Construction plan: {bounded(plan.model_snapshot(), 9500)}\n"
                                 "Work on the active task and change only the names in active_objects. "
                                 "A successful geometry edit automatically checks the active task. "
                                 "Use {action:'verify',revision,task:'task ID'} to check it without editing. "
@@ -291,7 +316,11 @@ def run(args):
                             if auto_finish:
                                 raw = json.dumps({"action": "finish", "revision": before,
                                                   "reason": "All planned milestones verified; automatic review"})
+                            elif auto_build is not None:
+                                automatic_attempted.add(plan.active["id"])
+                                raw = json.dumps(auto_build)
                             else:
+                                model_turns += 1
                                 model_start = monotonic()
                                 try:
                                     raw = request_model(
@@ -389,6 +418,7 @@ def run(args):
                                 if fingerprint in rejections:
                                     raise ValueError("Same batch already rejected at this revision: " +
                                                      rejections[fingerprint])
+                                tx.support_rules = list(plan.active.get("support", [])) if plan and plan.active else []
                                 feedback = summarize_batch(tx.execute(proposal, reference))
                                 if feedback["status"] == "rejected":
                                     rejections[fingerprint] = feedback.get("detail", "rejected")[:350]
@@ -414,7 +444,7 @@ def run(args):
                             feedback["task_check"] = verification
                             feedback["active_task"] = plan.active["id"] if plan.active else None
                     history.append({"action": action, "revision": tx.revision,
-                                    "result": bounded(feedback, 500)})
+                                    "result": bounded(compact_feedback(feedback), 800)})
                     if plan:
                         write_json(output / "construction-plan.json", plan.snapshot())
                         write_json(output / "milestones.json", {
@@ -423,6 +453,7 @@ def run(args):
                             "checkpoint_sha256": tx.accepted["sha256"],
                         })
                     report["attempts"].append({"turn": turn, "action": action, "revision": tx.revision,
+                                               "source": "host" if auto_finish or auto_build is not None else "model",
                                                "feedback": bounded(feedback)})
                     write_json(output / "v2-report.json", report)
                     if transport_failures >= 3:
@@ -439,6 +470,8 @@ def run(args):
         report["budget"] = tx.budget()
         report["reviews"] = reviews
         report["timings"]["workers"] = tx.timings
+        report["model_turns"] = model_turns
+        report["automatic_blueprint_tasks"] = sorted(automatic_attempted)
         report["geometry_state"] = ("milestones_verified" if plan and plan.active is None
                                     else "intermediate_unverified")
         if monitor:

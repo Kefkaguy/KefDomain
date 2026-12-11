@@ -200,27 +200,36 @@ def execute(job, directory):
             index = None
             # Resolve declared support relationships on the evaluated spatial geometry
             # before saving. Do not move objects outside the active mutation scope.
-            from src.spatial_synthesis import support_offset
+            from src.spatial_synthesis import footprint_shift, support_offset
             pending = [r for r in job.get("support_rules", []) if r["upper"] in affected]
             while pending:
                 moving = {r["upper"] for r in pending}
                 ready = [r for r in pending if r["lower"] not in moving]
                 if not ready:
                     raise Rejected("support_cycle", "Cyclic support relationships cannot be solved")
+                if len({r["upper"] for r in ready}) != len(ready):
+                    raise Rejected("support_ambiguous", "Automatic placement requires one support per object in a batch")
                 for rule in ready:
                     upper, lower = rule["upper"], rule["lower"]
                     if upper not in current or lower not in current:
                         raise Rejected("support_missing", f"Missing support geometry: {upper} / {lower}")
+                    from src.spatial_blender import object_by_id, static_transform
+
+                    obj = object_by_id(upper)
+                    static_transform(obj)
                     a,b = current[upper][1],current[lower][1]
+                    if "uv" in rule:
+                        dx,dy = footprint_shift(a.points,b.points,rule["uv"])
+                        obj.location.x += dx
+                        obj.location.y += dy
+                        bpy.context.view_layer.update()
+                        after,current = collect()
+                        a = current[upper][1]
                     try:
                         delta = support_offset(a.points,b.points,b.triangles)
                     except ValueError as exc:
                         raise Rejected("support_unsolved", f"{upper} / {lower}: {exc}") from exc
                     if abs(delta) > rule["tolerance"] * .5:
-                        from src.spatial_blender import object_by_id, static_transform
-
-                        obj = object_by_id(upper)
-                        static_transform(obj)
                         obj.location.z += delta
                         bpy.context.view_layer.update()
                         after,current = collect()

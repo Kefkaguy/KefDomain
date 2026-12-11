@@ -1,8 +1,9 @@
 """Dependency-ordered construction milestones and measured completion checks."""
 
 from copy import deepcopy
+import json
 
-from src.spatial_registry import ID, array, enum, integer, number, record, validate
+from src.spatial_registry import DECISION_SCHEMA, ID, array, decision, enum, integer, number, record, validate
 
 TASK = record({
     "id": ID,
@@ -10,6 +11,7 @@ TASK = record({
     "objects": array(ID, 0, 12),
     "strategy": enum("primitive", "mesh", "implicit_mesh", "edit", "mixed"),
 }, {
+    "build": DECISION_SCHEMA["properties"]["operations"],
     "after": array(ID, 0, 8),
     "parent": ID,
     "geometry": array(record({"object": ID, "kind": enum("solid", "surface")}), 0, 12),
@@ -18,7 +20,8 @@ TASK = record({
     "alignment": array(record({"object": ID, "axis": integer(0, 2),
                                 "min_ratio": number(1, 1000)}), 0, 12),
     "support": array(record({"upper": ID, "lower": ID, "tolerance": number(.000001, 1),
-                              "max_overlap": number(0, 10000)}), 0, 12),
+                              "max_overlap": number(0, 10000)},
+                             {"uv": array(number(0, 1), 2, 2)}), 0, 12),
     "contact": array(record({"objects": array(ID, 2, 2),
                              "tolerance": number(0.000001, 1)}), 0, 8),
 })
@@ -76,6 +79,16 @@ class ConstructionPlan:
             for rule in task.get("support", []):
                 if rule["upper"] == rule["lower"] or {rule["upper"], rule["lower"]} - objects:
                     raise ValueError(f"{name}: support requires distinct known objects")
+            if task.get("build"):
+                proposal = decision(json.dumps({"action":"execute", "revision":revision,
+                    "reason":"Validate planned spatial construction", "operations":task["build"]}), revision)
+                for step in proposal["operations"]:
+                    op, params = step["op"], step["params"]
+                    if op == "surface_query":
+                        continue
+                    target = params["id"] if op in CREATES else params["target"]
+                    if target not in parts:
+                        raise ValueError(f"{name}: blueprint may only edit its declared objects")
             earlier.add(name)
         self.completed = {}
         self.repair_scopes = {}
@@ -92,6 +105,21 @@ class ConstructionPlan:
                 "geometry_contracts": self.contracts,
                 "active": active["id"] if active else None,
                 "active_objects": self.allowed(active) if active else []}
+
+    def automatic_proposal(self, revision, attempted):
+        task = self.active
+        if (not task or not task.get("build") or task["id"] in attempted
+                or task["id"] in self.repair_revisions):
+            return None
+        return {"action":"execute","revision":revision,
+                "reason":f"Compile declared spatial blueprint: {task['id']}",
+                "operations":deepcopy(task["build"])}
+
+    def model_snapshot(self):
+        state = self.snapshot()
+        state["tasks"] = [{k:v for k,v in task.items() if k != "build"}
+                          for task in self.tasks]
+        return state
 
     def allowed(self, task):
         return self.repair_scopes.get(task["id"], task["objects"])
@@ -158,6 +186,13 @@ class ConstructionPlan:
             except ValueError as exc:
                 failures.append(f"{upper} / {lower}: {exc}")
                 continue
+            if "uv" in rule:
+                from src.spatial_synthesis import footprint_shift
+
+                dx,dy = footprint_shift(upper_mesh["vertices"],lower_mesh["vertices"],rule["uv"])
+                if max(abs(dx),abs(dy)) > tol:
+                    failures.append(f"{upper} / {lower}: relative footprint position differs by {dx:.6g}, {dy:.6g}")
+                    continue
             if offset > rule["max_overlap"] + tol or offset < -tol:
                 failures.append(f"{upper} / {lower}: required local vertical correction {offset:.6g}")
                 continue
