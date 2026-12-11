@@ -174,6 +174,14 @@ class Transactions:
         return chosen
 
     def candidate(self, proposal):
+        from src.procedural_mesh import InvalidFace, mesh_payload
+
+        for index, step in enumerate(proposal["operations"]):
+            if step["op"] in {"mesh", "replace_mesh"}:
+                try:
+                    mesh_payload(step["params"])
+                except InvalidFace as exc:
+                    return {**failure(exc.code, str(exc)), "operation_index": index}
         return self.worker({"mode": "apply", "decision": proposal, "revision": self.revision,
                             "geometry_contracts": self.geometry_contracts},
                            self.accepted["file"])

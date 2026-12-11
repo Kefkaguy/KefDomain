@@ -42,6 +42,12 @@ BOOL = {"type": "boolean"}
 BOUNDS = array(VECTOR, 2, 2)
 REGION = {"bounds": BOUNDS}
 TRANSFORM = {"location": VECTOR, "rotation": VECTOR, "scale": array(POSITIVE, 3, 3)}
+MESH_INPUT = {
+    "vertices": array(VECTOR, 3, 128),
+    "faces": array(array(integer(0, 127), 3, 32), 1, 128),
+    "profile": array(array(number(), 2, 2), 3, 32),
+    "sections": array(record({"center": VECTOR, "scale": array(POSITIVE, 2, 2)}), 2, 12),
+}
 CONTACT = record({"target": ID, "surface": ID, "anchor": VECTOR,
                   "max_gap": POSITIVE}, {"up": VECTOR, "max_angle": number(0, 180)})
 CONSTRAINTS = record({}, {
@@ -78,16 +84,14 @@ class Operation:
 OPERATIONS = {
     "create": Operation("Create a generic primitive", record(
         {"id": ID, "kind": enum("box", "sphere", "icosphere", "cylinder", "cone", "plane")},
-        {**TRANSFORM, "segments": integer(8, 64)}), "Unused id", "Add one object", "Mesh exists",
+        {**TRANSFORM, "segments": integer(3, 64)}), "Unused id", "Add one object", "Mesh exists",
         geometry="primitives"),
-    "mesh": Operation("Create a custom mesh from vertices and polygon loops", record(
-        {"id": ID, "vertices": array(VECTOR, 1, 128),
-         "faces": array(array(integer(0, 127), 3, 32), 1, 128)}, TRANSFORM),
+    "mesh": Operation("Create vertices/faces OR a closed loft from profile/sections", record(
+        {"id": ID}, {**MESH_INPUT, **TRANSFORM}),
         "Unused id; indices in range; simple face loops", "Add one object", "Valid mesh",
         space="object-local vertices, world transform", geometry="indexed polygons"),
     "replace_mesh": Operation("Replace a mesh's base geometry without changing object identity", record(
-        {"target": ID, "vertices": array(VECTOR, 3, 128),
-         "faces": array(array(integer(0, 127), 3, 32), 1, 128)}),
+        {"target": ID}, MESH_INPUT),
         "Existing static mesh; distinct loop indices; no modifiers, UVs or shape keys",
         "Replace base geometry and keep transform; assigns first existing material to all new faces",
         "Valid editable mesh; persistent object identity preserved", space="object-local vertices"),
@@ -220,8 +224,11 @@ def prompt_catalog():
         "capsule/cylinder(a,b,radius), mesh(source native ID), union/intersection/difference(left,right), "
         "offset(left,amount). Indices are zero-based earlier nodes, final node is result; depth 2..7 (default 4). "
         "All source mesh operands remain unchanged; output is resolution-limited triangulated geometry. "
-        "\ncreate.segments controls sphere/cylinder/cone resolution (integer 8..64, default 16); "
+        "\ncreate.segments controls sphere/cylinder/cone resolution (integer 3..64, default 16; sphere >=6); "
         "omit segments for box, plane and icosphere; icosphere uses fixed subdivisions=2. "
+        "For mesh and replace_mesh prefer profile:[[x,y],...] (simple perimeter, no repeated closing point), "
+        "sections:[{center:[x,y,z],scale:[sx,sy]},...] ordered by increasing local Z. "
+        "The engine builds side walls and caps automatically; do not include vertices/faces with profile/sections. "
         "Before scaling, a box has side 1, spheres have diameter 1, and cylinders and cones "
         "have diameter and height 1. Rotations are radians. "
         "deform noise is seeded wave displacement along direction (default +Z), not radial noise. "
@@ -283,6 +290,8 @@ def decision(raw, revision):
     for index, step in enumerate(value["operations"]):
         params = step["params"]
         validate(params, OPERATIONS[step["op"]].parameters, f"operations[{index}]")
+        if step["op"] == "create" and params["kind"] == "sphere" and params.get("segments", 16) < 6:
+            raise ValueError("UV sphere requires at least 6 segments")
         if step["op"] == "implicit_mesh":
             from src.implicit_geometry import validate_nodes
 

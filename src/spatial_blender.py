@@ -96,11 +96,9 @@ def new_name(name):
 
 
 def populate_mesh(mesh, params):
-    points, faces = params["vertices"], params["faces"]
-    if any(len(set(f)) != len(f) or max(f) >= len(points) for f in faces):
-        raise Rejected("invalid_face", "Face has repeated or out-of-range vertex indices")
-    if len({tuple(sorted(f)) for f in faces}) != len(faces):
-        raise Rejected("invalid_face", "Duplicate face vertex sets")
+    from src.procedural_mesh import mesh_payload
+
+    points, faces = mesh_payload(params)
     mesh.from_pydata(points, [], faces)
     if mesh.validate(verbose=False):
         raise Rejected("invalid_mesh", "Blender repaired malformed input mesh")
