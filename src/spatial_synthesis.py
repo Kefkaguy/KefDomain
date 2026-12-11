@@ -70,3 +70,19 @@ def footprint_shift(upper, lower, uv):
     return tuple(min(p[k] for p in lower) + uv[k]*(max(p[k] for p in lower)-min(p[k] for p in lower))
                  - (min(p[k] for p in upper)+max(p[k] for p in upper))/2
                  for k in (0,1))
+
+
+def relative_point(vertices, uvw):
+    """An explicitly chosen normalized anchor within world-space bounds."""
+    return tuple(min(p[k] for p in vertices) + uvw[k]*(max(p[k] for p in vertices)-min(p[k] for p in vertices))
+                 for k in range(3))
+
+
+def attachment_delta(child_vertices, parent_mesh, rule):
+    """Translate a child anchor to a measured parent surface, preserving orientation."""
+    anchor = relative_point(child_vertices,rule["anchor"])
+    seed = relative_point(parent_mesh.vertices,rule["at"])
+    hit = parent_mesh.nearest(seed)
+    inset = rule.get("inset",0.)
+    destination = tuple(x-inset*n for x,n in zip(hit["point"],hit["normal"]))
+    return tuple(x-y for x,y in zip(destination,anchor))

@@ -1,11 +1,11 @@
 """Persistent scene registry and bounded, lazy mesh-backed spatial field."""
 import json
+from copy import deepcopy
 import os
 import sqlite3
 import sys
 from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
-from copy import deepcopy
 from math import dist, isfinite, pi, sqrt
 from pathlib import Path
 from uuid import uuid4
@@ -65,11 +65,11 @@ class SceneWorld:
         self.pages = SpatialPages(self.db, max_page_bytes) if max_page_bytes else None
         self.meshes, self.cells = OrderedDict(), OrderedDict()
         self.certificates = OrderedDict()
+        self.contacts = OrderedDict()
         self.hits = self.misses = self.evictions = 0
         self._signed_key = self._signed_field = None
         self._signed_bytes = 0
         self._batch_active = False
-        self._contacts = OrderedDict()
 
     def __enter__(self):
         return self
@@ -78,7 +78,6 @@ class SceneWorld:
         self.close()
 
     def close(self):
-        self._contacts.clear()
         self._clear_signed()
         self.meshes.clear()
         self.cells.clear()
@@ -108,6 +107,7 @@ class SceneWorld:
             for key in list(self.vdb_fields):
                 self._drop_vdb(key)
             self.certificates.clear()
+            self.contacts.clear()
             raise
         finally:
             self._batch_active = False
@@ -159,9 +159,6 @@ class SceneWorld:
 
     def sleep(self, object_id, prefix=(), *, persist=True):
         """Drop a spatial subtree, or all derived data for the object."""
-        for key in list(self._contacts):
-            if object_id in (key[0][0], key[1][0]):
-                del self._contacts[key]
         if self._signed_key and self._signed_key[0] == object_id:
             self._clear_signed()
         keys = [k for k in self.cells if k[0] == object_id and k[2][:len(prefix)] == prefix]
@@ -420,8 +417,8 @@ class SceneWorld:
             result = field.query(p, tolerance)
         except ValueError as exc:
             self._clear_signed()
-            return {"id": object_id, "revision": key[1], "value": None, "error_bound": None,
-                        "occupancy": "unknown", "bound_certified": False, "reason": str(exc)}
+            return dict(id=object_id, revision=key[1], value=None, error_bound=None,
+                        occupancy="unknown", bound_certified=False, reason=str(exc))
         size = deep_size(field.cache)
         if (key in self.meshes and size + self.cell_bytes <= self.max_cell_bytes
                 and len(field.cache) + len(self.cells) <= self.max_cells):
@@ -470,21 +467,21 @@ class SceneWorld:
             raise ValueError("Contact requires distinct objects")
         key, first = self._mesh(object_id)
         other_key, second = self._mesh(other_id)
-        reverse = key > other_key
-        a, b = (other_key, key) if reverse else (key, other_key)
-        cache_key = (a, b, pair_budget, tolerance)
-        if cache_key not in self._contacts:
-            result = contact(second, first, pair_budget, tolerance) if reverse else contact(
-                first, second, pair_budget, tolerance)
-            self._contacts[cache_key] = result
-            if len(self._contacts) > 64:
-                self._contacts.popitem(last=False)
-        self._contacts.move_to_end(cache_key)
-        result = dict(self._contacts[cache_key])
-        if reverse:
-            result["containment_sample_estimates"] = list(reversed(result["containment_sample_estimates"]))
-        return dict(result,
-                    id=object_id, revision=key[1], other_id=other_id,
+        if type(pair_budget) is not int or not 1 <= pair_budget <= 250000 or not isfinite(tolerance) or tolerance <= 0:
+            raise ValueError("Invalid contact budget")
+        swapped = other_key < key
+        a,b = (other_key,key) if swapped else (key,other_key)
+        cache_key = (a,b,pair_budget,tolerance)
+        if cache_key not in self.contacts:
+            meshes = (second,first) if swapped else (first,second)
+            self.contacts[cache_key] = contact(meshes[0],meshes[1],pair_budget,tolerance)
+            if len(self.contacts) > 256:
+                self.contacts.popitem(last=False)
+        self.contacts.move_to_end(cache_key)
+        result = deepcopy(self.contacts[cache_key])
+        if swapped:
+            result["containment_sample_estimates"].reverse()
+        return dict(result,id=object_id,revision=key[1],other_id=other_id,
                     other_revision=other_key[1])
 
     def verified_contact(self, object_id, other_id, *, tolerance=1e-6):

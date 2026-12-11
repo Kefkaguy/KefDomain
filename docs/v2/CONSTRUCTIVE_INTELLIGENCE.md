@@ -122,3 +122,8 @@ shallow objects. Unknown or ambiguous endpoints and cycles are explicitly
 rejected; no declared constraint is silently discarded. The report records
 relationship moves and planning failures. After three rejected initial plans,
 the runner reports planning_failed rather than consuming the full turn budget.
+
+
+## Unified cinematic workspace
+
+The merged branch retains cinematic telemetry, path-relative `attachment` (local path, orientation), alignment, blueprint repair and quality scores. The alternative `surface_attachment` rule uses normalized world bounding-box anchors and measured surface snapping. Both use a single dependency-ordered placement pass with vertical support. New model plans require build lists; full feedback files and accepted blueprint IDs are retained. Contact uses the bounded dual BVH and revision cache from main with progressive retries.

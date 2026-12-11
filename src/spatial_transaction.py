@@ -42,6 +42,7 @@ class Transactions:
         self.geometry_contracts = {}
         self.support_rules = []
         self.attachment_rules = []
+        self.surface_attachment_rules = []
         self.alignment_rules = []
         self.export_snapshot = False
         self.timings = []
@@ -203,6 +204,7 @@ class Transactions:
         return self.worker({"mode": "apply", "decision": proposal, "revision": self.revision,
                             "geometry_contracts": self.geometry_contracts,
                             "attachment_rules": self.attachment_rules,
+                            "surface_attachment_rules": self.surface_attachment_rules,
                             "alignment_rules": self.alignment_rules,
                             "support_rules": self.support_rules},
                            self.accepted["file"])

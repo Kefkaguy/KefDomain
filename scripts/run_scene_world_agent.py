@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src.construction_actions import ObjectNames, parse_action, summarize_batch
-from src.construction_plan import PLAN, ConstructionPlan
+from src.construction_plan import BLUEPRINT_PLAN, ConstructionPlan
 from src.construction_resources import ResourceMonitor
 from src.construction_review import parse_review, render_review, review_prompt
 from src.reference_space import ReferenceSpace
@@ -145,6 +145,7 @@ def run(args):
     rejections = {}
     reviews = []
     automatic_attempted = set()
+    automatic_accepted = set()
     model_turns = 0
     planning_failures = 0
     last_rejected_plan = None
@@ -299,11 +300,12 @@ def run(args):
                                 "Declare every referenced object in some task objects list; the host schedules valid forward contacts. "
                                 "Support means upper rests on lower; do not assign support to a freely floating object. "
                                 "min_ratio is positive (e.g. 0.3 for a shallow slab, 2 for a tall column). "
-                                "Every new object MUST have a build blueprint, including materials. Split large tasks. "
+                                "Every task requires build; use [] only for existing-object edits or assembly checks. Every new object must be created in its blueprint, including materials. Split large tasks. "
                                 "Use attachment:[{object:name,to:parent,path:[[local XYZ],...],at:0..1,"
                                 "anchor:[local XYZ],up:[local axis],direction:[world axis],tolerance:number}] "
                                 "for parts attached along a parent path. Support is ONLY for resting on top. "
-                                "Path coordinates are in the parent's local frame and at is normalized arc length. "
+                                "Path coordinates are in the parent\'s local frame and at is normalized arc length. "
+                                "Alternatively use surface_attachment:[{child:name,parent:name,anchor:[u,v,w],at:[u,v,w],tolerance:0.02,inset:0.01}] for measured surface snapping; normalized WORLD bounding-box coordinates, translation only. Do not combine placement rules for one child. "
                                 "Use varied path curvature, taper and volume distributions appropriate to the goal; "
                                 "avoid repeated primitive stacks when the reference calls for an organic silhouette. "
                                 "Do not issue execute before the plan is accepted.\n"
@@ -350,8 +352,9 @@ def run(args):
                                 try:
                                     raw = request_model(
                                         args.endpoint, args.model, prompt, images, timeout=tx.time_left(),
-                                        api_key=os.getenv("KEFDOMAIN_API_KEY"), max_tokens=max_tokens,
-                                        **({"schema": PLAN} if command and not direct and not plan else {}),
+                                        api_key=os.getenv("KEFDOMAIN_API_KEY"),
+                                        max_tokens=max(max_tokens,4096) if not direct and plan is None else max_tokens,
+                                        **({"schema": BLUEPRINT_PLAN} if command and not direct and not plan else {}),
                                     )
                                 finally:
                                     report["timings"]["model_seconds"].append(round(monotonic() - model_start, 3))
@@ -366,8 +369,7 @@ def run(args):
                             if plan is not None:
                                 raise ValueError("A construction plan already exists; follow the active task")
                             last_rejected_plan = item
-                            proposed_plan = ConstructionPlan(item, before)
-                            proposed_plan.require_blueprints(scene)
+                            proposed_plan = ConstructionPlan(item, before, require_blueprints=True, existing=scene)
                             plan = proposed_plan
                             last_rejected_plan = None
                             tx.geometry_contracts = dict(plan.contracts)
@@ -462,9 +464,12 @@ def run(args):
                                                      rejections[fingerprint])
                                 tx.support_rules = list(plan.active.get("support", [])) if plan and plan.active else []
                                 tx.attachment_rules = list(plan.active.get("attachment", [])) if plan and plan.active else []
+                                tx.surface_attachment_rules = list(plan.active.get("surface_attachment", [])) if plan and plan.active else []
                                 tx.alignment_rules = list(plan.active.get("alignment", [])) if plan and plan.active else []
                                 feedback = summarize_batch(tx.execute(proposal, reference))
                                 if plan and tx.revision != before:
+                                    if auto_build is not None and feedback["status"] == "accepted":
+                                        automatic_accepted.add(plan.active["id"])
                                     plan.record_accepted(proposal, tx.revision)
                                 if feedback["status"] == "rejected":
                                     rejections[fingerprint] = feedback.get("detail", "rejected")[:350]
@@ -499,7 +504,10 @@ def run(args):
                             "checkpoint_sha256": tx.accepted["sha256"],
                         })
                     report["elapsed_seconds"] = args.seconds - tx.time_left()
+                    detail_path = output / f"feedback-{turn+1:03d}.json"
+                    write_json(detail_path, feedback)
                     report["attempts"].append({"turn": turn, "action": action, "revision": tx.revision,
+                                               "feedback_file": detail_path.name,
                                                "duration_seconds": monotonic() - turn_started,
                                                "source": "host" if auto_finish or auto_build is not None else "model",
                                                "feedback": bounded(feedback)})
@@ -528,6 +536,7 @@ def run(args):
         report["model_turns"] = model_turns
         report["planning_failures"] = planning_failures
         report["automatic_blueprint_tasks"] = sorted(automatic_attempted)
+        report["automatic_blueprint_accepted"] = sorted(automatic_accepted)
         report["geometry_state"] = ("milestones_verified" if plan and plan.active is None
                                     else "intermediate_unverified")
         if monitor:

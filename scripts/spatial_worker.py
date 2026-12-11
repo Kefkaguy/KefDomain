@@ -224,57 +224,53 @@ def execute(job, directory):
                     after, current = collect()
                     completed.append({"operation": "solve_alignment", "affected": [name],
                                       "measurement": {"axis": axis, "scale": factors[axis]}})
-            attachments = [r for r in job.get("attachment_rules", []) if r["object"] in affected]
-            pending = [r for r in job.get("support_rules", []) if r["upper"] in affected]
-            if {r["object"] for r in attachments} & {r["upper"] for r in pending}:
-                raise Rejected("relationship_conflict", "A part cannot use both support and attachment")
-            while attachments:
-                moving = {r["object"] for r in attachments}
-                ready = [r for r in attachments if r["to"] not in moving]
-                if not ready or len({r["object"] for r in ready}) != len(ready):
-                    raise Rejected("attachment_cycle", "Structural attachments must have one acyclic parent")
-                for rule in ready:
-                    params = {key: rule[key] for key in ("path", "at", "anchor", "up", "direction")}
-                    params.update(target=rule["object"], surface=rule["to"])
-                    result = apply({"op": "attach_path", "params": params})
-                    completed.append({"operation": "solve_attachment", **result})
-                    bpy.context.view_layer.update()
-                    after, current = collect()
-                    attachments.remove(rule)
-            while pending:
-                moving = {r["upper"] for r in pending}
-                ready = [r for r in pending if r["lower"] not in moving]
-                if not ready:
-                    raise Rejected("support_cycle", "Cyclic support relationships cannot be solved")
-                if len({r["upper"] for r in ready}) != len(ready):
-                    raise Rejected("support_ambiguous", "Automatic placement requires one support per object in a batch")
-                for rule in ready:
-                    upper, lower = rule["upper"], rule["lower"]
-                    if upper not in current or lower not in current:
-                        raise Rejected("support_missing", f"Missing support geometry: {upper} / {lower}")
-                    from src.spatial_blender import object_by_id, static_transform
+            from src.spatial_synthesis import attachment_delta
+            from src.scene_mesh import TriangleMesh
+            from src.spatial_blender import object_by_id, static_transform
 
-                    obj = object_by_id(upper)
-                    static_transform(obj)
-                    a,b = current[upper][1],current[lower][1]
-                    if "uv" in rule:
-                        dx,dy = footprint_shift(a.points,b.points,rule["uv"])
-                        obj.location.x += dx
-                        obj.location.y += dy
-                        bpy.context.view_layer.update()
-                        after,current = collect()
-                        a = current[upper][1]
-                    try:
-                        delta = support_offset(a.points,b.points,b.triangles)
-                    except ValueError as exc:
-                        raise Rejected("support_unsolved", f"{upper} / {lower}: {exc}") from exc
-                    if abs(delta) > rule["tolerance"] * .5:
-                        obj.location.z += delta
-                        bpy.context.view_layer.update()
-                        after,current = collect()
-                    completed.append({"operation":"solve_support","affected":[upper],
-                                      "measurement":{"upper":upper,"lower":lower,"delta_z":delta}})
-                    pending.remove(rule)
+            pending = [("path",r,r["object"],r["to"]) for r in job.get("attachment_rules", []) if r["object"] in affected]
+            pending += [("surface",r,r["child"],r["parent"]) for r in job.get("surface_attachment_rules", []) if r["child"] in affected]
+            pending += [("support",r,r["upper"],r["lower"]) for r in job.get("support_rules", []) if r["upper"] in affected]
+            if len({row[2] for row in pending}) != len(pending):
+                raise Rejected("relationship_conflict","One automatic placement per object")
+            while pending:
+                moving = {row[2] for row in pending}
+                ready = [row for row in pending if row[3] not in moving]
+                if not ready:
+                    raise Rejected("placement_cycle","Cyclic placement relationships")
+                for kind,rule,child,parent in ready:
+                    if child not in current or parent not in current:
+                        raise Rejected("placement_missing",f"Missing geometry: {child} / {parent}")
+                    if kind == "path":
+                        params = {key:rule[key] for key in ("path","at","anchor","up","direction")}
+                        params.update(target=child,surface=parent)
+                        result = apply({"op":"attach_path","params":params})
+                        completed.append({"operation":"solve_attachment",**result})
+                    else:
+                        obj = object_by_id(child)
+                        static_transform(obj)
+                        a,b = current[child][1],current[parent][1]
+                        if kind == "surface":
+                            shift = attachment_delta(a.points,TriangleMesh(b.points,b.triangles),rule)
+                            obj.location += Vector(shift)
+                            measurement = {"child":child,"parent":parent,"delta":list(shift)}
+                        else:
+                            if "uv" in rule:
+                                dx,dy = footprint_shift(a.points,b.points,rule["uv"])
+                                obj.location.x += dx
+                                obj.location.y += dy
+                                bpy.context.view_layer.update()
+                                after,current = collect()
+                                a = current[child][1]
+                            delta = support_offset(a.points,b.points,b.triangles)
+                            if abs(delta) > rule["tolerance"]*.5:
+                                obj.location.z += delta
+                            measurement = {"upper":child,"lower":parent,"delta_z":delta}
+                        completed.append({"operation":"solve_"+("attachment" if kind=="surface" else kind),
+                                          "affected":[child],"measurement":measurement})
+                    bpy.context.view_layer.update()
+                    after,current = collect()
+                    pending.remove((kind,rule,child,parent))
             changes = enforce(before, after, previous, current, constraints, affected)
             if affected and not changes:
                 raise Rejected("no_change", "Batch did not produce a measured change")
