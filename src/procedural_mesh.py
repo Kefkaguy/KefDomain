@@ -131,7 +131,7 @@ def mesh_payload(params):
         return sweep(params["path"],params["radii"],params.get("sides",8))
     if keys & procedural:
         if not procedural <= keys or keys & raw:
-            raise InvalidFace("Use exactly profile/sections or vertices/faces")
+            raise InvalidFace("loft_mesh needs profile and sections only; raw_mesh needs vertices and faces only")
         return loft(params["profile"], params["sections"])
     if not raw <= keys:
         raise InvalidFace("Provide vertices and faces, or profile and sections")

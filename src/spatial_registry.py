@@ -2,7 +2,7 @@
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from src.scene_plan import unique_keys
 
@@ -170,6 +170,82 @@ OPERATIONS = {
         "Explicit hit or miss"),
 }
 
+# Explicit model-facing representations. Lower them to the existing worker
+# operations after validating their own required/exclusive fields.
+MESH_FORMATS = {
+    "raw_mesh": ("vertices", "faces"),
+    "loft_mesh": ("profile", "sections"),
+    "sweep_mesh": ("path", "radii"),
+}
+MESH_ALIASES = {}
+for name, fields in MESH_FORMATS.items():
+    required = {key: MESH_INPUT[key] for key in fields}
+    extra = {"sides": MESH_INPUT["sides"]} if name == "sweep_mesh" else {}
+    for public, internal, identity in ((name, "mesh", "id"),
+            ("replace_" + name, "replace_mesh", "target")):
+        optional = {**extra, **(TRANSFORM if internal == "mesh" else {})}
+        if internal == "mesh":
+            optional["rgba"] = COLOR
+        OPERATIONS[public] = replace(OPERATIONS[internal],
+            description=("Create" if internal == "mesh" else "Replace") +
+                        f" geometry using {name} ({', '.join(fields)})",
+            parameters=record({identity: ID, **required}, optional),
+            preconditions="Exactly the declared representation; no other mesh fields")
+        MESH_ALIASES[public] = (internal, name)
+
+CREATE_OPS = frozenset({"create", "mesh", "implicit_mesh", "duplicate",
+                       *MESH_FORMATS})
+MODEL_OPS = tuple(op for op in OPERATIONS if op not in {"mesh","replace_mesh"})
+
+
+def normalize_mesh_step(step):
+    """Repair only lossless/unambiguous syntax; never invent missing geometry."""
+    op, params = step["op"], step["params"]
+    if op not in MESH_ALIASES and op not in {"mesh", "replace_mesh"}:
+        return op, params
+    from src.procedural_mesh import InvalidFace
+
+    # Empty placeholders are not alternate geometric data. Nonempty fields
+    # are never discarded, even if a different representation is complete.
+    for key in ("vertices", "faces", "profile", "sections", "path", "radii"):
+        if params.get(key) == []:
+            params.pop(key)
+    # The local XY profile may explicitly repeat its first point at the end.
+    profile = params.get("profile")
+    if isinstance(profile,list) and len(profile) >= 4 and profile[0] == profile[-1]:
+        params["profile"] = profile[:-1]
+    sections = params.get("sections")
+    if isinstance(sections,list):
+        for section in sections:
+            if not isinstance(section,dict):
+                continue
+            scale = section.get("scale")
+            if type(scale) in (int,float):
+                section["scale"] = [scale,scale]
+            elif isinstance(scale,list) and len(scale) == 1:
+                section["scale"] = [scale[0],scale[0]]
+            elif isinstance(scale,list) and len(scale) == 3 and type(scale[2]) in (int,float) and scale[2] == 1:
+                # Z comes from center[2]; a unit Z scale has no effect.
+                section["scale"] = scale[:2]
+
+    internal, chosen = MESH_ALIASES.get(op,(op,None))
+    keys = set(params) & set(MESH_INPUT)
+    complete = [name for name,required in MESH_FORMATS.items() if set(required) <= keys]
+    if chosen is None:
+        if len(complete) != 1:
+            raise InvalidFace("Choose exactly one representation: raw_mesh(vertices,faces), "
+                              "loft_mesh(profile,sections), or sweep_mesh(path,radii). "
+                              f"Supplied mesh fields: {sorted(keys)}")
+        chosen = complete[0]
+    required = set(MESH_FORMATS[chosen])
+    permitted = required | ({"sides"} if chosen == "sweep_mesh" else set())
+    if not required <= keys or keys-permitted:
+        raise InvalidFace(f"{chosen}: missing {sorted(required-keys)}, incompatible fields "
+                          f"{sorted(keys-permitted)}. Use only {sorted(permitted)}")
+    public = chosen if internal == "mesh" else "replace_"+chosen
+    return public,params
+
+
 OPTIMIZE = record({"operation_index": integer(0, MAX_BATCH - 1), "parameter": ID,
                    "low": number(), "high": number(), "samples": integer(2, 5),
                    "objectives": array(record({
@@ -221,6 +297,8 @@ def parameter_hint(schema):
 def prompt_catalog():
     rows = []
     for key, value in OPERATIONS.items():
+        if key not in MODEL_OPS:
+            continue
         required = value.parameters["required"]
         fields = ", ".join(
             f"{name}{'' if name in required else '?'}:{parameter_hint(schema)}"
@@ -237,12 +315,15 @@ def prompt_catalog():
         "All source mesh operands remain unchanged; output is resolution-limited triangulated geometry. "
         "\ncreate.segments controls sphere/cylinder/cone resolution (integer 3..64, default 16; sphere >=6); "
         "omit segments for box, plane and icosphere; icosphere uses fixed subdivisions=2. "
-        "For mesh and replace_mesh prefer profile:[[x,y],...] (simple perimeter, no repeated closing point), "
-        "sections:[{center:[x,y,z],scale:[sx,sy]},...] ordered by increasing local Z. "
-        "The engine builds side walls and caps automatically; do not include vertices/faces with profile/sections. "
-        "Alternatively mesh or replace_mesh accepts path:[[x,y,z],...] and radii:[r,...] (one positive radius per point), "
-        "optional sides:3..24. It sweeps a polygon along a 3D path. Choose only one representation. "
-        "create and mesh accept optional rgba:[r,g,b,a] to assign all faces during creation. "
+        "Use loft_mesh with profile:[[x,y],...] and sections:[{center:[x,y,z],scale:[sx,sy]},...]. "
+        "Example: {op:'loft_mesh',params:{id:'Part',profile:[[-1,-1],[1,-1],[1,1],[-1,1]],"
+        "sections:[{center:[0,0,0],scale:[1,1]},{center:[0,0,3],scale:[0.6,0.6]}]}}. "
+        "Scale is XY only; center sets height. Do not send path/radii, sides, vertices or faces for loft_mesh. "
+        "For radial taper or bent shapes use sweep_mesh: {op:'sweep_mesh',params:{id:'Part',"
+        "path:[[0,0,0],[0,0,3]],radii:[1,0.6],sides:8}}. "
+        "Use raw_mesh only when explicit vertices/faces are necessary. Replacement variants use target, not id. "
+        "Never use legacy mesh or replace_mesh in new proposals. Do not populate unused fields. "
+        "create and explicit mesh creation ops accept optional rgba:[r,g,b,a] to assign all faces during creation. "
         "Before scaling, a box has side 1, spheres have diameter 1, and cylinders and cones "
         "have diameter and height 1. Rotations are radians. "
         "deform noise is seeded wave displacement along direction (default +Z), not radial noise. "
@@ -274,7 +355,7 @@ def validate(value, schema, path="$", *, depth=0):
             raise ValueError(f"{path}: invalid string length")
     if kind == "array":
         if not schema["minItems"] <= len(value) <= schema["maxItems"]:
-            raise ValueError(f"{path}: invalid array length")
+            raise ValueError(f"{path}: invalid array length; expected {schema['minItems']}..{schema['maxItems']}, got {len(value)}")
         for i, item in enumerate(value):
             validate(item, schema["items"], f"{path}[{i}]", depth=depth + 1)
     if kind == "object" and "properties" in schema:
@@ -302,8 +383,10 @@ def decision(raw, revision):
     if not value.get("operations"):
         raise ValueError("Execute requires operations")
     for index, step in enumerate(value["operations"]):
-        params = step["params"]
-        validate(params, OPERATIONS[step["op"]].parameters, f"operations[{index}]")
+        public, params = normalize_mesh_step(step)
+        validate(params, OPERATIONS[public].parameters, f"operations[{index}]")
+        if public in MESH_ALIASES:
+            step["op"] = MESH_ALIASES[public][0]
         if step["op"] == "create" and "segments" in params:
             minimum = 3 if params["kind"] in {"cone", "cylinder"} else 6 if params["kind"] == "sphere" else 8
             validate(params["segments"], integer(minimum, 64), f"operations[{index}].segments")
