@@ -301,7 +301,6 @@ def run(args):
                             if not direct and plan is None:
                                 raise ValueError("Submit the initial construction plan before execute or finish")
                             if action == "finish":
-                                report["terminal_decision"] = proposal
                                 if plan and plan.active:
                                     raise ValueError(f"Verify the active task {plan.active['id']} before finish")
                                 failures = plan.recheck(scene, world) if plan else {}
@@ -309,10 +308,12 @@ def run(args):
                                     plan.reopen(failures)
                                     raise ValueError(f"Completed tasks need repair: {bounded(failures, 1200)}")
                                 if not args.vision or getattr(args, "skip_review", False):
-                                    report.update(status="agent_finish_unverified", reason=proposal["reason"])
+                                    report.update(status="agent_finish_unverified", reason=proposal["reason"],
+                                                  terminal_decision=proposal)
                                     break
                                 if len(reviews) >= 3:
-                                    report.update(status="review_limit_reached", reason=proposal["reason"])
+                                    report.update(status="review_limit_reached", reason=proposal["reason"],
+                                                  terminal_decision=proposal)
                                     break
                                 review_image = render_review(tx, ROOT, len(reviews) + 1)
                                 review_endpoint = getattr(args, "review_endpoint", None)
@@ -337,7 +338,8 @@ def run(args):
                                           if targets.intersection(task["objects"])] if plan else []
                                 if review["verdict"] == "pass" or not repair:
                                     report.update(status="passed_visual_review" if review["verdict"] == "pass"
-                                                  else "visual_review_unresolved", reason=review["reason"])
+                                                  else "visual_review_unresolved", reason=review["reason"],
+                                                  terminal_decision=proposal)
                                     break
                                 plan.reopen(repair, targets, before)
                                 feedback = review
