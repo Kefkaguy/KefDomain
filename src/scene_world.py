@@ -65,6 +65,7 @@ class SceneWorld:
         self.pages = SpatialPages(self.db, max_page_bytes) if max_page_bytes else None
         self.meshes, self.cells = OrderedDict(), OrderedDict()
         self.certificates = OrderedDict()
+        self.contacts = OrderedDict()
         self.hits = self.misses = self.evictions = 0
         self._signed_key = self._signed_field = None
         self._signed_bytes = 0
@@ -106,6 +107,7 @@ class SceneWorld:
             for key in list(self.vdb_fields):
                 self._drop_vdb(key)
             self.certificates.clear()
+            self.contacts.clear()
             raise
         finally:
             self._batch_active = False
@@ -465,8 +467,21 @@ class SceneWorld:
             raise ValueError("Contact requires distinct objects")
         key, first = self._mesh(object_id)
         other_key, second = self._mesh(other_id)
-        return dict(contact(first, second, pair_budget, tolerance),
-                    id=object_id, revision=key[1], other_id=other_id,
+        if type(pair_budget) is not int or not 1 <= pair_budget <= 250000 or not isfinite(tolerance) or tolerance <= 0:
+            raise ValueError("Invalid contact budget")
+        swapped = other_key < key
+        a,b = (other_key,key) if swapped else (key,other_key)
+        cache_key = (a,b,pair_budget,tolerance)
+        if cache_key not in self.contacts:
+            meshes = (second,first) if swapped else (first,second)
+            self.contacts[cache_key] = contact(*meshes,pair_budget,tolerance)
+            if len(self.contacts) > 256:
+                self.contacts.popitem(last=False)
+        self.contacts.move_to_end(cache_key)
+        result = deepcopy(self.contacts[cache_key])
+        if swapped:
+            result["containment_sample_estimates"].reverse()
+        return dict(result,id=object_id,revision=key[1],other_id=other_id,
                     other_revision=other_key[1])
 
     def _drop_vdb(self, key):

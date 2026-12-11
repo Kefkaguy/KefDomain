@@ -103,7 +103,10 @@ def test_contact_gap_crossing_and_budget():
     assert r["complete"] and r["surface_gap"] == pytest.approx(1)
     crossing = TriangleMesh([(-.2, .2, .2), (.8, .2, .2), (.2, 1.1, .2)], [(0, 1, 2)])
     assert contact(first, crossing)["status"] == "surface_contact"
-    assert not contact(first, other, pair_budget=1)["complete"]
+    small = contact(first, other, pair_budget=1)
+    assert small["pairs_visited"] <= 1
+    assert small["lower_bound"] <= 1 <= small["upper_bound"]
+    assert small["status"] == "separated_surfaces"
 
 
 def test_disconnected_and_open_components():
