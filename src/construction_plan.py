@@ -3,8 +3,11 @@
 import json
 from copy import deepcopy
 
+from src.blueprint_compiler import compile_build
+
 from src.spatial_registry import (
     DECISION_SCHEMA,
+    CREATE_OPS,
     ID,
     array,
     decision,
@@ -205,6 +208,8 @@ class ConstructionPlan:
         self.tasks, self.relationship_moves = schedule_relationships(deepcopy(proposal["tasks"]))
         earlier, objects = set(), set()
         self.contracts = {}
+        self.blueprint_errors = {}
+        known = set(existing)
         for task in self.tasks:
             name = task["id"]
             parts = task["objects"]
@@ -246,15 +251,31 @@ class ConstructionPlan:
                 if rule["upper"] == rule["lower"] or {rule["upper"], rule["lower"]} - objects:
                     raise ValueError(f"{name}: support requires distinct known objects")
             if task.get("build"):
-                proposal = decision(json.dumps({"action":"execute", "revision":revision,
-                    "reason":"Validate planned spatial construction", "operations":task["build"]}), revision)
-                for step in proposal["operations"]:
+                # Validate identity/scope before deferring any bad geometry payload.
+                entries = []
+                for step in task["build"]:
                     op, params = step["op"], step["params"]
                     if op == "surface_query":
                         continue
-                    target = params["id"] if op in CREATES else params["target"]
+                    target = params.get("id") if op in CREATE_OPS else params.get("target")
                     if target not in parts:
                         raise ValueError(f"{name}: blueprint may only edit its declared objects")
+                    if op in CREATE_OPS:
+                        entries.append(target)
+                if require_blueprints and (len(entries) != len(set(entries)) or set(entries) & known):
+                    raise ValueError(f"{name}: executable build must create every new declared object exactly once")
+                try:
+                    compiled = compile_build(task["build"],revision)
+                except (ValueError,TypeError,KeyError) as exc:
+                    if not allow_partial:
+                        raise
+                    # Keep the task and all its obligations; only the invalid batch
+                    # is deferred. Other milestones can still execute.
+                    self.blueprint_errors[name] = {"detail":str(exc),"operations":deepcopy(task["build"])}
+                    task["build"] = []
+                else:
+                    task["build"] = compiled["operations"]
+            known.update(parts)
             earlier.add(name)
         self.completed = {}
         self.repair_scopes = {}
@@ -278,7 +299,8 @@ class ConstructionPlan:
                 "active_objects": self.allowed(active) if active else [],
                 "relationship_moves": self.relationship_moves,
                 "procedural_history": self.procedural_history,
-                "pending_blueprints": self.pending_blueprints}
+                "pending_blueprints": self.pending_blueprints,
+                "blueprint_errors": self.blueprint_errors}
 
     def automatic_proposal(self, revision, attempted):
         task = self.active
@@ -292,12 +314,16 @@ class ConstructionPlan:
     def model_snapshot(self):
         state = self.snapshot()
         state.pop("procedural_history", None)
+        state["blueprint_errors"] = ({self.active["id"]: self.blueprint_errors[self.active["id"]]}
+                                     if self.active and self.active["id"] in self.blueprint_errors else {})
         state["tasks"] = [{k:v for k,v in task.items() if k != "build"}
                           for task in self.tasks]
         return state
 
     def record_accepted(self, proposal, revision):
         """Keep exact accepted construction/repair parameters for replay and inspection."""
+        if self.active:
+            self.blueprint_errors.pop(self.active["id"],None)
         self.procedural_history.append({"revision": revision,
             "task": self.active["id"] if self.active else None,
             "operations": deepcopy(proposal["operations"])})
@@ -323,9 +349,7 @@ class ConstructionPlan:
         validate(item, schema)
         if item["revision"] != revision or not self.active or item["task"] != self.active["id"]:
             raise ValueError("Update only the active task at the current revision")
-        proposal = decision(json.dumps({"action": "execute", "revision": revision,
-                                       "reason": "Revised construction blueprint",
-                                       "operations": item["build"]}), revision)
+        proposal = compile_build(item["build"],revision)
         self.check_scope(proposal)
         if scene is not None:
             entries = [step["params"]["id"] for step in proposal["operations"] if step["op"] in CREATES]
@@ -334,7 +358,16 @@ class ConstructionPlan:
                 raise ValueError("Blueprint may create only missing declared objects, once each: " + ", ".join(sorted(missing)))
             if missing and not entries:
                 raise ValueError("Blueprint must create at least one missing object: " + ", ".join(sorted(missing)))
-        self.active["build"] = deepcopy(item["build"])
+        self.active["build"] = deepcopy(proposal["operations"])
+        self.blueprint_errors.pop(self.active["id"],None)
+        return proposal
+
+    def check_execution(self,proposal,scene):
+        """A model execute is already a complete blueprint; no rewrapping required."""
+        self.check_scope(proposal)
+        creates = [s["params"]["id"] for s in proposal["operations"] if s["op"] in CREATES]
+        if set(creates) - set(self.missing_objects(scene)) or len(creates) != len(set(creates)):
+            raise ValueError("Create only missing declared objects, once each")
 
     def allowed(self, task):
         return self.repair_scopes.get(task["id"], task["objects"])

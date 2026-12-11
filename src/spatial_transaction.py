@@ -151,6 +151,15 @@ class Transactions:
     def execute(self, proposal, reference=None):
         if proposal["revision"] != self.revision:
             return failure("stale_revision", f"Expected revision {self.revision}")
+        from src.spatial_registry import decision
+        from src.procedural_mesh import InvalidFace
+
+        try:
+            proposal = decision(json.dumps(proposal),self.revision)
+        except InvalidFace as exc:
+            return failure(exc.code,str(exc))
+        except (ValueError,TypeError,KeyError) as exc:
+            return failure("invalid_proposal",str(exc))
         if any(step["op"] in {"create", "mesh", "duplicate", "implicit_mesh"}
                and step["params"]["id"] in self.retired_ids for step in proposal["operations"]):
             return failure("retired_id", "A removed identifier cannot be reused in this run")
