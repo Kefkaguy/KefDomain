@@ -110,7 +110,9 @@ def test_automatic_blueprint_side_attachments_in_blender(monkeypatch,tmp_path):
     assert result["automatic_blueprint_accepted"] == ["arm_a","arm_b","post"]
     with SceneWorld(output/"scene-space.sqlite3") as w:
         ids = {o["metadata"].get("native_id",o["name"]):o["id"] for o in w.objects()}
-        for name,z in (("ArmA",-.5),("ArmB",1.)):
+        parent_lo,parent_hi = w.inspect(ids["Post"])["bounds"]
+        for name,fraction in (("ArmA",.4),("ArmB",.7)):
+            z = parent_lo[2]+fraction*(parent_hi[2]-parent_lo[2])
             lo,hi = w.inspect(ids[name])["bounds"]
             assert (lo[2]+hi[2])/2 == pytest.approx(z,abs=1e-5)
             assert w.contact(ids[name],ids["Post"])["status"] == "surface_contact"
