@@ -148,8 +148,8 @@ def test_fingerprint_matches_reordered_mesh_faces_and_vertices():
     from src.procedural_mesh import mesh_payload
     shape = loft()
     points,faces = mesh_payload(shape["params"])
-    raw = step("create_raw_mesh",id="TowerBody",vertices=list(reversed(points)),
-        faces=[list(reversed([len(points)-1-i for i in reversed(f)])) for f in reversed(faces)])
+    raw = step("create_raw_mesh",id="TowerBody",vertices=[list(p) for p in reversed(points)],
+        faces=[[len(points)-1-i for i in f] for f in reversed(faces)])
     assert batch_fingerprint(execute(1,shape)) == batch_fingerprint(execute(1,raw))
 
 
