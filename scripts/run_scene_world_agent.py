@@ -146,6 +146,7 @@ def run(args):
     history = deque(maxlen=5)
     rejections = {}
     repair_budget = RepairBudget()
+    reopened_supports = set()
     reviews = []
     automatic_attempted = set()
     consumed_blueprints = set()
@@ -252,7 +253,7 @@ def run(args):
                                  for name, row in scene.items() if row["type"] == "MESH"][:48]
                     prompt = (f"Goal: {args.goal}\nAccepted revision: {tx.revision}\n"
                               "Use the object names in Objects for geometry and spatial tools. "
-                              "Construct complete 3D shapes; preserve good geometry, make selective repairs. World Z is up; unrotated cylinders and cones are vertical. Scale before rotation; use measured bounds and surface_query/attach for positioning instead of guessing. "
+                              "Construct complete 3D shapes; preserve good geometry, make selective repairs. World Z is up; unrotated cylinders and cones are vertical. Scale before rotation; use read-only surface (object_id, point) and support (object_id, other_id) queries for positioning instead of guessing. "
                               "Reference evidence is optional and does not override the goal. "
                               "Use topology and shape_fit for measurable structure, section_graph for possible branching, "
                               "contact for actual surface gaps, and signed_probe for conditional signed geometry. "
@@ -307,9 +308,15 @@ def run(args):
                                 "the engine solves height from the actual surface. Do not guess support Z. "
                                 "Contact endpoints and support upper/lower MUST be exact names from task objects, NOT task IDs, labels, or invented names. "
                                 "Declare every referenced object in some task objects list; the host schedules valid forward contacts. "
-                                "Support means upper rests on lower; do not assign support to a freely floating object. "
+                                "Support requires nonzero overlap between the flat lower seat and upper base. "
+                                "Use optional min_fraction (default 0.05); this is not a stability guarantee. "
+                                "A pointed cone has no flat upper seat; use a frustum when the goal needs a capped taper. "
+                                "Use explicit attachment for nonplanar joints. Do not assign support to a freely floating object. "
                                 "min_ratio is positive (e.g. 0.3 for a shallow slab, 2 for a tall column). "
-                                "Every task requires build. At most FOUR operations per batch. Prefer fully specified batches. If more parts are needed, declare all objects and include the first valid batch; the host will request missing parts only. An empty build means the task needs a later blueprint or is an assembly check. Never omit required objects from the plan. "
+                                "Every task requires build. At most FOUR operations per batch. Keep the first response small: "
+                                "declare the full dependency graph but provide executable build only for the first one or two tasks. "
+                                "Use build:[] for later tasks; the host requests missing objects progressively. "
+                                "Never omit required objects or relationships from the plan. "
                                 "Use attachment:[{object:name,to:parent,path:[[local XYZ],...],at:0..1,"
                                 "anchor:[local XYZ],up:[local axis],direction:[world axis],tolerance:number}] "
                                 "for parts attached along a parent path. Support is ONLY for resting on top. "
@@ -527,6 +534,18 @@ def run(args):
                     if task_before and isinstance(feedback,dict) and feedback.get("status") == "rejected" and tx.revision == before:
                         repair_budget.record(before,task_before,item,feedback)
                         feedback["recovery"] = repair_budget.context(before,task_before)
+                        diagnostic = feedback.get("support_diagnostic", {})
+                        key = (diagnostic.get("upper"), diagnostic.get("lower"))
+                        if plan and diagnostic and key not in reopened_supports:
+                            reopened = plan.reopen_support_prerequisite(diagnostic, before)
+                            if reopened:
+                                reopened_supports.add(key)
+                                consumed_blueprints.add(reopened)
+                                feedback["prerequisite_repair"] = {
+                                    "task": reopened, "object": diagnostic["lower"],
+                                    "reason": "Missing flat support seat; repair the prerequisite under its existing identity, "
+                                              "then reverify dependent tasks. Use replace_loft or replace_sweep as appropriate."}
+                                feedback["active_task"] = reopened
                     history.append({"action": action, "revision": tx.revision,
                                     "result": bounded(compact_feedback(feedback), 800)})
                     if plan:
@@ -548,7 +567,8 @@ def run(args):
                     if transport_failures >= 3:
                         report.update(status="model_unavailable", reason=feedback["detail"])
                         break
-                    if task_before and tx.revision == before and repair_budget.context(before,task_before)["failures"] >= 6:
+                    if (task_before and tx.revision == before and not feedback.get("prerequisite_repair")
+                            and repair_budget.context(before,task_before)["failures"] >= 6):
                         report.update(status="construction_blocked", reason=f"{task_before}: six rejected actions without progress; " + str(feedback.get("detail","Unresolved construction failure")))
                         break
                     if not transport_failures and not direct and plan is None and isinstance(feedback, dict) and feedback.get("status") == "rejected":

@@ -16,6 +16,8 @@ class SpatialTools:
             "certify": {"object_id": "string", "kind": "solid or surface", "pair_budget": "0..500000"},
             "probe": {"object_id": "string", "point": "XYZ", "tolerance": "positive number"},
             "surface": {"object_id": "string", "point": "XYZ"},
+            "support": {"object_id": "upper object ID", "other_id": "lower object ID",
+                        "min_fraction": "optional fraction in (0,1]"},
             "signed_probe": {"object_id": "string", "point": "XYZ", "tolerance": "positive number"},
             "topology": {"object_id": "string", "crease": "degrees", "limit": "integer 1..128"},
             "shape_fit": {"object_id": "string", "samples": "integer 32..1024"},
@@ -42,6 +44,14 @@ class SpatialTools:
     def call(self, name, args):
         if not isinstance(args, dict):
             raise ValueError("Tool arguments must be an object")
+        if name == "support":
+            from src.support_geometry import support_measurement
+
+            upper = self.world.geometry(args["object_id"])
+            lower = self.world.geometry(args["other_id"])
+            return support_measurement(upper["vertices"], upper["triangles"],
+                                       lower["vertices"], lower["triangles"],
+                                       min_fraction=args.get("min_fraction", .05))
         if name == "knowledge":
             return self.intelligence.knowledge(**args)
         if name == "dependencies":
@@ -133,4 +143,7 @@ class SpatialTools:
                 result.append({"id": obj["id"], "aabb_gap": gap,
                                "aabb_overlap": all(x == 0 for x in gap)})
             return sorted(result, key=lambda r: sum(x*x for x in r["aabb_gap"]))[:limit]
-        raise ValueError("Unknown spatial tool")
+        raise ValueError(f"Unknown spatial tool {name!r}; use registered query tools: "
+                         + ", ".join(sorted(self.catalog()))
+                         + ". For nearest surface use surface with object_id and point; "
+                         "surface_query is a geometry operation, not a read-only query.")

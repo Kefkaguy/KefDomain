@@ -171,7 +171,8 @@ def create(op, params):
                     bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=.5)
                 else:
                     bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=segments,
-                                          radius1=.5, radius2=.5 if kind == "cylinder" else 0.,
+                                          radius1=.5, radius2=(.5 if kind == "cylinder" else
+                                                              .5*params["top_ratio"] if kind == "frustum" else 0.),
                                           depth=1.)
                 bm.to_mesh(mesh)
             finally:
