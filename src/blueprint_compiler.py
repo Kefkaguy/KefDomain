@@ -7,7 +7,8 @@ import json
 from copy import deepcopy
 
 from src.procedural_mesh import InvalidFace, mesh_payload
-from src.spatial_registry import MESH_ALIASES, MESH_FORMATS, CREATE_OPS, decision, normalize_mesh_step
+from src.spatial_registry import (MESH_ALIASES, MESH_FORMATS, CREATE_OPS, MESH_INPUT,
+    OPERATIONS, MeshFormatError, decision, normalize_mesh_step, validate)
 
 
 def preflight(proposal):
@@ -17,7 +18,7 @@ def preflight(proposal):
             try:
                 mesh_payload(step["params"])
             except InvalidFace as exc:
-                raise InvalidFace(f"operations[{index}]: {exc}") from exc
+                raise MeshFormatError(f"operations[{index}]: {exc}",index) from exc
     return proposal
 
 
@@ -75,7 +76,20 @@ def batch_fingerprint(item):
             public, params = normalize_mesh_step(step)
             step["op"] = MESH_ALIASES.get(public,(public,None))[0]
             step["params"] = params
-        except (ValueError, TypeError, KeyError):
+            if public in MESH_ALIASES:
+                validate(params,OPERATIONS[public].parameters)
+                points,faces = mesh_payload(params)
+                if len(set(tuple(p) for p in points)) == len(points):
+                    order = sorted(range(len(points)),key=lambda i:tuple(points[i]))
+                    mapping = {old:new for new,old in enumerate(order)}
+                    loops = []
+                    for f in faces:
+                        loop = tuple(mapping[i] for i in f)
+                        loops.append(min(loop[i:]+loop[:i] for i in range(len(loop))))
+                    step["params"] = {**{k:v for k,v in params.items() if k not in MESH_INPUT},
+                                      "vertices":[list(points[i]) for i in order],
+                                      "faces":[list(f) for f in sorted(loops)]}
+        except (ValueError, TypeError, KeyError, IndexError):
             op = step.get("op")
             if isinstance(op,str):
                 step["op"] = MESH_ALIASES.get(op,(op,None))[0]
@@ -114,7 +128,7 @@ class RepairBudget:
     def state(self,revision,task):
         return self.states.setdefault((revision,task),{
             "failures":0,"fingerprints":set(),"families":{},"avoid":{},"last":{},
-            "deferred_seeded":False})
+            "deferred_seeded":False,"geometry_fingerprints":set()})
 
     def seed_deferred(self,revision,task,error):
         """Retain the known initial preflight failure; never retry it blindly."""
@@ -132,25 +146,37 @@ class RepairBudget:
         state["failures"] += 1
         rows = operations_of(item)
         if rows:
-            state["fingerprints"].add(batch_fingerprint(item))
-            index = feedback.get("operation_index")
-            if type(index) is not int:
-                # Schema diagnostics include the failing operation's index.
-                import re
-                hit = re.search(r"operations\[(\d+)\]",feedback.get("detail",""))
-                index = int(hit.group(1)) if hit else 0
-            if 0 <= index < len(rows):
-                step = rows[index]
-                kind = family(step)
-                p = step.get("params",{}) if isinstance(step,dict) else {}
-                target = p.get("id",p.get("target")) if isinstance(p,dict) else None
-                # Only switch construction strategies for a specific geometry target.
-                if kind and isinstance(target,str):
-                    key = (target,kind)
+            token = batch_fingerprint(item)
+            state["fingerprints"].add(token)
+            detail = str(feedback.get("detail",""))
+            is_geometry = (feedback.get("code") in {"invalid_face","geometry_contract"}
+                           or token in state["geometry_fingerprints"]
+                           or "invalid array length" in detail and ".sections" in detail)
+            if is_geometry:
+                state["geometry_fingerprints"].add(token)
+                index = feedback.get("operation_index")
+                if type(index) is not int:
+                    import re
+                    hit = re.search(r"operations\[(\d+)\]",detail)
+                    index = int(hit.group(1)) if hit else None
+                selected = [rows[index]] if type(index) is int and 0 <= index < len(rows) else rows
+                candidates = set()
+                for step in selected:
+                    kind = family(step)
+                    p = step.get("params",{}) if isinstance(step,dict) else {}
+                    target = p.get("id",p.get("target")) if isinstance(p,dict) else None
+                    if kind and isinstance(target,str):
+                        candidates.add((target,kind))
+                invalid = {name for name,certificate in feedback.get("geometry_contracts",{}).items()
+                           if certificate.get("status") != "certified"}
+                if invalid:
+                    candidates = {pair for pair in candidates if pair[0] in invalid}
+                if len(candidates) == 1:
+                    key = next(iter(candidates))
                     count = state["families"].get(key,0)+1
                     state["families"][key] = count
                     if count >= 2:
-                        state["avoid"].setdefault(target,set()).add(kind)
+                        state["avoid"].setdefault(key[0],set()).add(key[1])
         state["last"] = {"detail":str(feedback.get("detail",feedback.get("code","Rejected")))[:1000],
                          "operations_json":json.dumps(rows,ensure_ascii=True)[:1800]}
         return state["failures"]
@@ -158,8 +184,11 @@ class RepairBudget:
     def guard(self,revision,task,item):
         state = self.state(revision,task)
         rows = operations_of(item)
-        if rows and batch_fingerprint(item) in state["fingerprints"]:
-            raise ValueError("Equivalent batch already rejected at this revision; change the failed construction parameters or strategy.")
+        if rows:
+            token = batch_fingerprint(item)
+            if token in state["fingerprints"]:
+                error = MeshFormatError if token in state["geometry_fingerprints"] else ValueError
+                raise error("Equivalent batch already rejected at this revision; change the failed construction parameters or strategy.")
         for step in rows:
             if not isinstance(step,dict) or not isinstance(step.get("params"),dict):
                 continue

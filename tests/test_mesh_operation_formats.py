@@ -61,7 +61,7 @@ def test_missing_geometry_is_not_invented():
 
 def test_catalog_offers_distinct_formats_not_legacy_catchall():
     prompt = prompt_catalog()
-    assert "\nloft_mesh(" in prompt and "\nsweep_mesh(" in prompt and "\nraw_mesh(" in prompt
+    assert "\ncreate_loft(" in prompt and "\ncreate_sweep(" in prompt and "\ncreate_raw_mesh(" in prompt
     assert "\nmesh(" not in prompt and "\nreplace_mesh(" not in prompt
 
 
@@ -73,3 +73,16 @@ def test_uniform_scale_zero_z_profile_and_uniform_radius_shorthand():
     assert compile_op("loft_mesh",p) == compile_op("loft_mesh",loft_params())
     step = compile_op("sweep_mesh",{"id":"Part","path":[[0,0,0],[0,0,4]],"radii":.5})
     assert step["params"]["radii"] == [.5,.5]
+
+
+def test_parallel_branch_operation_names_remain_compatible():
+    from src.construction_plan import MODEL_BLUEPRINT_PLAN
+    from src.spatial_registry import catalog
+    assert compile_op("create_loft",loft_params()) == compile_op("loft_mesh",loft_params())
+    for name,required in (("create_loft",{"id","profile","sections"}),
+                          ("create_sweep",{"id","path","radii"}),
+                          ("create_raw_mesh",{"id","vertices","faces"})):
+        assert set(catalog()[name]["parameters"]["required"]) == required
+    ops = MODEL_BLUEPRINT_PLAN["properties"]["tasks"]["items"]["properties"]["build"]["items"]["properties"]["op"]["enum"]
+    assert {"create_loft","create_sweep","create_raw_mesh"} <= set(ops)
+    assert not {"mesh","replace_mesh","loft_mesh","sweep_mesh","raw_mesh"} & set(ops)

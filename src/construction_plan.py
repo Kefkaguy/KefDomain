@@ -11,6 +11,7 @@ from src.spatial_registry import (
     ID,
     array,
     MODEL_OPS,
+    MeshFormatError,
     enum,
     integer,
     number,
@@ -277,7 +278,9 @@ class ConstructionPlan:
                         raise
                     # Keep the task and all its obligations; only the invalid batch
                     # is deferred. Other milestones can still execute.
-                    self.blueprint_errors[name] = {"detail":str(exc),"operations_json":json.dumps(task["build"])}
+                    self.blueprint_errors[name] = {"detail":str(exc),"operations_json":json.dumps(task["build"]),
+                        "code":"invalid_face" if isinstance(exc,MeshFormatError) else "invalid_blueprint",
+                        "operation_index":getattr(exc,"operation_index",None)}
                     task["build"] = []
                 else:
                     task["build"] = compiled["operations"]

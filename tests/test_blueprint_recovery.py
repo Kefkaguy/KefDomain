@@ -142,3 +142,21 @@ def test_switch_to_sweep_after_initial_and_repeated_loft_failure(monkeypatch,tmp
     assert result["model_turns"] == len(calls) == 3
     assert result["recovery"][0]["avoid"] == {"TowerBody":["loft_mesh"]}
     assert len(result["timings"]["workers"]) == 3
+
+
+def test_fingerprint_matches_reordered_mesh_faces_and_vertices():
+    from src.procedural_mesh import mesh_payload
+    shape = loft()
+    points,faces = mesh_payload(shape["params"])
+    raw = step("create_raw_mesh",id="TowerBody",vertices=list(reversed(points)),
+        faces=[list(reversed([len(points)-1-i for i in reversed(f)])) for f in reversed(faces)])
+    assert batch_fingerprint(execute(1,shape)) == batch_fingerprint(execute(1,raw))
+
+
+@pytest.mark.skipif(not os.getenv("KEFDOMAIN_BLENDER"),reason="Requires Blender")
+def test_explicit_blueprint_executes_inline(monkeypatch,tmp_path):
+    response = {"action":"blueprint","revision":1,"task":"tower","build":[loft()]}
+    result,calls = run_fixture(monkeypatch,tmp_path,iter([plan(),response]),2)
+    assert result["status"] == "agent_finish_unverified",result
+    assert result["inline_blueprint_batches"] == [{"task":"tower","revision":2}]
+    assert result["model_turns"] == len(calls) == 2

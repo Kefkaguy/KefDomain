@@ -170,3 +170,7 @@ with Blender configured, then the full suite. Real model quality is a separate
 benchmark.
 
 Deferred preflight failures seed the active task's retry history, so the same bad initial batch cannot be submitted again. A redundant loft side count equal to the supplied profile length is also normalized. The six-failure budget includes the deferred initial failure; the checkpoint is preserved.
+
+## Unified branch implementation
+
+The cinematic branch independently added the same compiler and recovery logic. Both explicit naming conventions are accepted, but only create_raw_mesh/create_loft/create_sweep and their replacement forms are exposed in the model catalog. The shared compiler now also canonicalizes valid mesh vertices and oriented face loops for equivalent-batch detection, preserves operation-index diagnostics, and executes explicit blueprint submissions immediately. A strategy switch is counted only for identified geometry failures, rather than unrelated scope or transport errors. Recovery reports remain bounded; raw response files are retained. Both branch histories are preserved in this merge.

@@ -157,7 +157,7 @@ class Transactions:
         try:
             proposal = decision(json.dumps(proposal),self.revision)
         except InvalidFace as exc:
-            return failure(exc.code,str(exc))
+            return {**failure(exc.code,str(exc)),"operation_index":getattr(exc,"operation_index",None)}
         except (ValueError,TypeError,KeyError) as exc:
             return failure("invalid_proposal",str(exc))
         if any(step["op"] in {"create", "mesh", "duplicate", "implicit_mesh"}

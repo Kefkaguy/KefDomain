@@ -5,6 +5,7 @@ import math
 from dataclasses import dataclass, replace
 
 from src.scene_plan import unique_keys
+from src.procedural_mesh import InvalidFace, mesh_payload
 
 MAX_BATCH = 4
 MAX_OBJECTS = 128
@@ -193,9 +194,26 @@ for name, fields in MESH_FORMATS.items():
             preconditions="Exactly the declared representation; no other mesh fields")
         MESH_ALIASES[public] = (internal, name)
 
+# Both branch histories used explicit names. Keep all names readable, but
+# advertise one set to the model rather than duplicate equivalent choices.
+for alias, original in {
+    "create_raw_mesh":"raw_mesh", "create_loft":"loft_mesh",
+    "create_sweep":"sweep_mesh", "replace_loft":"replace_loft_mesh",
+    "replace_sweep":"replace_sweep_mesh",
+}.items():
+    OPERATIONS[alias] = OPERATIONS[original]
+    MESH_ALIASES[alias] = MESH_ALIASES[original]
+
 CREATE_OPS = frozenset({"create", "mesh", "implicit_mesh", "duplicate",
-                       *MESH_FORMATS})
-MODEL_OPS = tuple(op for op in OPERATIONS if op not in {"mesh","replace_mesh"})
+                       *(name for name,(internal,_) in MESH_ALIASES.items() if internal == "mesh")})
+MODEL_OPS = tuple(op for op in OPERATIONS if op not in {
+    "mesh","replace_mesh","raw_mesh","loft_mesh","sweep_mesh","replace_loft_mesh","replace_sweep_mesh"})
+
+class MeshFormatError(InvalidFace):
+    """Unexecutable mesh syntax or geometry payload, before solid certification."""
+    def __init__(self, detail, operation_index=None):
+        super().__init__(detail)
+        self.operation_index = operation_index
 
 
 def normalize_mesh_step(step):
@@ -203,12 +221,10 @@ def normalize_mesh_step(step):
     op, params = step["op"], step["params"]
     if op not in MESH_ALIASES and op not in {"mesh", "replace_mesh"}:
         return op, params
-    from src.procedural_mesh import InvalidFace
-
     # Empty placeholders are not alternate geometric data. Nonempty fields
     # are never discarded, even if a different representation is complete.
-    for key in ("vertices", "faces", "profile", "sections", "path", "radii"):
-        if params.get(key) == []:
+    for key in MESH_INPUT:
+        if key in params and params[key] in (None,[]):
             params.pop(key)
     # The local XY profile may explicitly repeat its first point at the end.
     profile = params.get("profile")
@@ -330,14 +346,14 @@ def prompt_catalog():
         "All source mesh operands remain unchanged; output is resolution-limited triangulated geometry. "
         "\ncreate.segments controls sphere/cylinder/cone resolution (integer 3..64, default 16; sphere >=6); "
         "omit segments for box, plane and icosphere; icosphere uses fixed subdivisions=2. "
-        "Use loft_mesh with profile:[[x,y],...] and sections:[{center:[x,y,z],scale:[sx,sy]},...]. "
-        "Example: {op:'loft_mesh',params:{id:'Part',profile:[[-1,-1],[1,-1],[1,1],[-1,1]],"
+        "Use create_loft with profile:[[x,y],...] and sections:[{center:[x,y,z],scale:[sx,sy]},...]. "
+        "Example: {op:'create_loft',params:{id:'Part',profile:[[-1,-1],[1,-1],[1,1],[-1,1]],"
         "sections:[{center:[0,0,0],scale:[1,1]},{center:[0,0,3],scale:[0.6,0.6]}]}}. "
-        "Scale is XY only; center sets height. Do not send path/radii, sides, vertices or faces for loft_mesh. "
-        "For radial taper or bent shapes use sweep_mesh: {op:'sweep_mesh',params:{id:'Part',"
+        "Scale is XY only; center sets height. Do not send path/radii, sides, vertices or faces for create_loft. "
+        "For radial taper or bent shapes use create_sweep: {op:'create_sweep',params:{id:'Part',"
         "path:[[0,0,0],[0,0,3]],radii:[1,0.6],sides:8}}. "
-        "Use raw_mesh only when explicit vertices/faces are necessary. Replacement variants use target, not id. "
-        "Never use legacy mesh or replace_mesh in new proposals. Do not populate unused fields. "
+        "Use create_raw_mesh only when explicit vertices/faces are necessary. Replacement variants use target, not id. "
+        "Use create_loft, create_sweep, create_raw_mesh and replace_loft, replace_sweep, replace_raw_mesh. Never use legacy mesh or replace_mesh in new proposals. Do not populate unused fields. "
         "create and explicit mesh creation ops accept optional rgba:[r,g,b,a] to assign all faces during creation. "
         "Before scaling, a box has side 1, spheres have diameter 1, and cylinders and cones "
         "have diameter and height 1. Rotations are radians. "
@@ -398,8 +414,16 @@ def decision(raw, revision):
     if not value.get("operations"):
         raise ValueError("Execute requires operations")
     for index, step in enumerate(value["operations"]):
-        public, params = normalize_mesh_step(step)
-        validate(params, OPERATIONS[public].parameters, f"operations[{index}]")
+        is_mesh = step["op"] in MESH_ALIASES or step["op"] in {"mesh","replace_mesh"}
+        try:
+            public, params = normalize_mesh_step(step)
+            validate(params, OPERATIONS[public].parameters, f"operations[{index}]")
+            if is_mesh:
+                mesh_payload(params)
+        except (ValueError,TypeError,KeyError,IndexError) as exc:
+            if is_mesh:
+                raise MeshFormatError(f"operations[{index}]: {exc}",index) from exc
+            raise
         if public in MESH_ALIASES:
             step["op"] = MESH_ALIASES[public][0]
         if step["op"] == "create" and "segments" in params:

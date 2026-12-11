@@ -150,6 +150,7 @@ def run(args):
     automatic_attempted = set()
     consumed_blueprints = set()
     model_compiled = 0
+    inline_blueprints = []
     automatic_accepted = set()
     model_turns = 0
     planning_failures = 0
@@ -267,7 +268,7 @@ def run(args):
                               "Relations: part_of, depends_on, attached_to, supports, aligned_with, adjacent_to, same_assembly. "
                               "Do not present model assertions as measured or user-approved facts. "
                               "Before edits, inspect dependencies; an affected object is not automatically wrong. "
-                              "Prefer loft_mesh or sweep_mesh for irregular solids; do not hand-write indices when a procedural operation works. "
+                              "Prefer create_loft or create_sweep for irregular solids; do not hand-write indices when a procedural operation works. "
                               "Use implicit_mesh for CSG volume construction when useful, or conventional editable primitives "
                               "and mesh operations for crisp low-poly features. "
                               "Request spatial information using {\"action\":\"query\",\"name\":\"tool\","
@@ -300,7 +301,7 @@ def run(args):
                                 "Use arrays of names for closed and material. Empty objects are allowed "
                                 "only for an assembly check with dependencies or measured contact. "
                                 "Include build:[{op,params},...] of 1..4 complete mathematical operations for every task creating geometry. "
-                                "The host executes valid batches without asking again. Use create, loft_mesh, sweep_mesh or raw_mesh with rgba to combine creation and coloring. "
+                                "The host executes valid batches without asking again. Use create, create_loft, create_sweep or create_raw_mesh with rgba to combine creation and coloring. "
                                 "Prefer profile/sections or path/radii instead of raw face indices. "
                                 "For support, optional uv:[u,v] in 0..1 sets relative XY on the lower object footprint; "
                                 "the engine solves height from the actual surface. Do not guess support Z. "
@@ -334,10 +335,10 @@ def run(args):
                                 "If this list is nonempty, create up to four missing objects only; use current geometry to determine placement. "
                                 f"Recovery state: {bounded(repair_budget.context(tx.revision,plan.active['id']), 2400) if plan.active else '{}'}\n"
                                 f"Deferred blueprint: {bounded(plan.blueprint_errors.get(plan.active['id'],{}),2400) if plan.active else '{}'}\n"
-                                "If avoid lists a failed strategy for an object, switch representation: loft_mesh for polygon profiles, sweep_mesh for radial taper/path, raw_mesh for explicit faces, create for appropriate primitives, implicit_mesh for solid CSG. Preserve the requested shape and constraints. If no valid alternative exists, report block. "
+                                "If avoid lists a failed strategy for an object, switch representation: create_loft for polygon profiles, create_sweep for radial taper/path, create_raw_mesh for explicit faces, create for appropriate primitives, implicit_mesh for solid CSG. Preserve the requested shape and constraints. If no valid alternative exists, report block. "
                                 "Use recalculate_normals to fix only face orientation. repair_mesh can remove "
                                 "unused vertices and fill simple holes with fill_holes=true. Ambiguous "
-                                "nonmanifold topology needs replace_raw_mesh, replace_loft_mesh or replace_sweep_mesh under the existing name. "
+                                "nonmanifold topology needs replace_raw_mesh, replace_loft or replace_sweep under the existing name. "
                                 "Read geometry_contracts diagnostics and never mark an invalid mesh complete.\n"
                             )
                     if evidence:
@@ -352,6 +353,7 @@ def run(args):
                     action = None
                     item = None
                     proposal = None
+                    submitted_blueprint = False
                     task_before = plan.active["id"] if plan and plan.active else None
                     fingerprint = None
                     try:
@@ -384,6 +386,12 @@ def run(args):
                         action = item["action"]
                         if task_before and action in {"execute","blueprint"}:
                             repair_budget.guard(before,task_before,item)
+                        if action == "blueprint" and plan:
+                            compiled = plan.update_blueprint(item,before,scene)
+                            consumed_blueprints.add(plan.active["id"])
+                            item = compiled
+                            submitted_blueprint = True
+                            action = "execute"
                         if action == "plan" and not direct:
                             if plan is not None:
                                 raise ValueError("A construction plan already exists; follow the active task")
@@ -397,10 +405,6 @@ def run(args):
                                         "relationship_moves": plan.relationship_moves,
                                         "pending_blueprints": plan.pending_blueprints,
                                         "blueprint_errors": {name:row["detail"] for name,row in plan.blueprint_errors.items()}}
-                        elif action == "blueprint" and plan:
-                            plan.update_blueprint(item, before, scene)
-                            consumed_blueprints.discard(plan.active["id"])
-                            feedback = {"status": "blueprint_updated", "task": plan.active["id"]}
                         elif action == "verify" and plan:
                             feedback = plan.verify(item, before, scene, world)
                         elif action == "query":
@@ -488,13 +492,16 @@ def run(args):
                                     if auto_build is None:
                                         consumed_blueprints.add(plan.active["id"])
                                         model_compiled += 1
+                                        if submitted_blueprint or any(s["op"] in {"create","mesh","duplicate","implicit_mesh"} for s in proposal["operations"]):
+                                            inline_blueprints.append({"task":plan.active["id"],"revision":tx.revision})
                                     if auto_build is not None and feedback["status"] == "accepted":
                                         automatic_accepted.add(plan.active["id"])
                                     plan.record_accepted(proposal, tx.revision)
                                 if feedback["status"] == "rejected":
                                     rejections[fingerprint] = feedback.get("detail", "rejected")[:350]
                     except InvalidFace as exc:
-                        feedback = {"status":"rejected","code":exc.code,"detail":str(exc)}
+                        feedback = {"status":"rejected","code":exc.code,"detail":str(exc),
+                                    "operation_index":getattr(exc,"operation_index",None)}
                     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, OSError,
                             subprocess.SubprocessError) as exc:
                         feedback = {"status": "rejected", "detail": str(exc)}
@@ -567,6 +574,7 @@ def run(args):
         report["automatic_blueprint_tasks"] = sorted(automatic_attempted)
         report["automatic_blueprint_accepted"] = sorted(automatic_accepted)
         report["compiled_model_batches_accepted"] = model_compiled
+        report["inline_blueprint_batches"] = inline_blueprints
         report["recovery"] = [{"revision":rev,"task":task,**repair_budget.context(rev,task)}
                               for (rev,task),state in repair_budget.states.items() if state["failures"]]
         report["geometry_state"] = ("milestones_verified" if plan and plan.active is None
