@@ -145,6 +145,8 @@ def run(args):
     reviews = []
     automatic_attempted = set()
     model_turns = 0
+    planning_failures = 0
+    last_rejected_plan = None
     max_tokens = getattr(args, "max_response_tokens", 2000)
     if not 256 <= max_tokens <= 8192:
         raise ValueError("Response token budget must be 256..8192")
@@ -287,9 +289,16 @@ def run(args):
                                 "Prefer profile/sections or path/radii instead of raw face indices. "
                                 "For support, optional uv:[u,v] in 0..1 sets relative XY on the lower object footprint; "
                                 "the engine solves height from the actual surface. Do not guess support Z. "
-                                "Keep the plan compact; omit build only when the task needs further observation. "
+                                "Contact endpoints and support upper/lower MUST be exact names from task objects, NOT task IDs, labels, or invented names. "
+                                "Declare each object in objects before referring to it; the host schedules valid forward contacts. "
+                                "Support means upper rests on lower; do not assign support to a freely floating object. "
+                                "min_ratio is positive (e.g. 0.3 for a shallow slab, 2 for a tall column). "
+                                "Only add constraints that express the goal. Keep the plan compact; omit build only when the task needs further observation. "
                                 "Do not issue execute before the plan is accepted.\n"
                             )
+                            if last_rejected_plan is not None:
+                                prompt += ("Previous rejected plan (correct the named error, retain valid tasks): "
+                                           + bounded(last_rejected_plan, 9000) + "\n")
                         else:
                             prompt += (
                                 f"Construction plan: {bounded(plan.model_snapshot(), 9500)}\n"
@@ -342,9 +351,12 @@ def run(args):
                         if action == "plan" and not direct:
                             if plan is not None:
                                 raise ValueError("A construction plan already exists; follow the active task")
+                            last_rejected_plan = item
                             plan = ConstructionPlan(item, before)
+                            last_rejected_plan = None
                             tx.geometry_contracts = dict(plan.contracts)
-                            feedback = {"status": "planned", "task": plan.active["id"]}
+                            feedback = {"status": "planned", "task": plan.active["id"],
+                                        "relationship_moves": plan.relationship_moves}
                         elif action == "verify" and plan:
                             feedback = plan.verify(item, before, scene, world)
                         elif action == "query":
@@ -458,6 +470,11 @@ def run(args):
                                                "source": "host" if auto_finish or auto_build is not None else "model",
                                                "feedback": bounded(feedback)})
                     write_json(output / "v2-report.json", report)
+                    if not direct and plan is None and isinstance(feedback, dict) and feedback.get("status") == "rejected":
+                        planning_failures += 1
+                        if planning_failures >= 3:
+                            report.update(status="planning_failed", reason=feedback.get("detail", "Invalid plan"))
+                            break
                     if transport_failures >= 3:
                         report.update(status="model_unavailable", reason=feedback["detail"])
                         break
@@ -473,6 +490,7 @@ def run(args):
         report["reviews"] = reviews
         report["timings"]["workers"] = tx.timings
         report["model_turns"] = model_turns
+        report["planning_failures"] = planning_failures
         report["automatic_blueprint_tasks"] = sorted(automatic_attempted)
         report["geometry_state"] = ("milestones_verified" if plan and plan.active is None
                                     else "intermediate_unverified")

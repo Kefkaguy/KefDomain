@@ -18,7 +18,7 @@ TASK = record({
     "closed": array(ID, 0, 12),
     "material": array(ID, 0, 12),
     "alignment": array(record({"object": ID, "axis": integer(0, 2),
-                                "min_ratio": number(1, 1000)}), 0, 12),
+                                "min_ratio": number(.000001, 1000)}), 0, 12),
     "support": array(record({"upper": ID, "lower": ID, "tolerance": number(.000001, 1),
                               "max_overlap": number(0, 10000)},
                              {"uv": array(number(0, 1), 2, 2)}), 0, 12),
@@ -31,12 +31,106 @@ VERIFY = record({"action": enum("verify"), "revision": integer(0, 100), "task": 
 CREATES = {"create", "mesh", "implicit_mesh", "duplicate"}
 
 
+def schedule_relationships(tasks):
+    """Resolve forward references to declared objects before milestone validation.
+
+    Explicit task dependencies and repeated edits keep their original semantics.
+    Contacts are checked at the earliest available task at or after their declaration.
+    Support is assigned to the writable upper object and orders its lower prerequisite.
+    No relationship is silently deleted and unknown endpoints remain errors.
+    """
+    by_id = {}
+    owner = {}
+    dependencies = {}
+    previous = {}
+    for task in tasks:
+        name = task["id"]
+        if name in by_id or set(task.get("after", [])) - by_id.keys() or (
+                task.get("parent") and task["parent"] not in by_id):
+            raise ValueError("Task IDs must be unique; dependencies and parents must occur earlier")
+        by_id[name] = task
+        dependencies[name] = set(task.get("after", []))
+        if task.get("parent"):
+            dependencies[name].add(task["parent"])
+        for part in task["objects"]:
+            if part in previous:
+                dependencies[name].add(previous[part])
+            owner.setdefault(part, name)
+            previous[part] = name
+
+    def endpoints(a,b,kind,task):
+        unknown = sorted({a,b} - owner.keys())
+        if a == b or unknown:
+            raise ValueError(f"{task}: {kind} needs distinct declared object names; "
+                             f"got {a!r}, {b!r}; unknown={unknown}; "
+                             f"declared={sorted(owner)}")
+
+    contacts = []
+    supports = []
+    for task in tasks:
+        name = task["id"]
+        for relation in task.pop("contact", []):
+            a,b = relation["objects"]
+            endpoints(a,b,"contact",name)
+            contacts.append((name,relation))
+        for rule in task.pop("support", []):
+            upper,lower = rule["upper"],rule["lower"]
+            endpoints(upper,lower,"support",name)
+            target = name if upper in task["objects"] else owner[upper]
+            prerequisite = owner[lower]
+            if prerequisite != target:
+                dependencies[target].add(prerequisite)
+            supports.append((target,rule))
+
+    # A support-induced reorder must not put a blueprint ahead of its source.
+    for task in tasks:
+        name = task["id"]
+        for step in task.get("build", []):
+            p = step["params"]
+            reads = [p.get("source"),p.get("surface"),p.get("target")]
+            reads.extend(node.get("source") for node in p.get("nodes", [])
+                         if isinstance(node,dict) and node.get("kind") == "mesh")
+            for part in reads:
+                if isinstance(part,str) and part in owner and owner[part] != name:
+                    dependencies[name].add(owner[part])
+
+    pending = list(by_id)
+    ordered = []
+    done = set()
+    while pending:
+        name = next((key for key in pending if dependencies[key] <= done), None)
+        if name is None:
+            raise ValueError("Support or blueprint dependency cycle: " + ", ".join(pending))
+        pending.remove(name)
+        done.add(name)
+        ordered.append(by_id[name])
+    positions = {task["id"]: i for i,task in enumerate(ordered)}
+    moves = []
+    for name,relation in contacts:
+        a,b = relation["objects"]
+        target = max((name,owner[a],owner[b]), key=positions.get)
+        rows = by_id[target].setdefault("contact", [])
+        # Keep different tolerances as independent constraints.
+        if relation not in rows:
+            rows.append(relation)
+        if name != target:
+            moves.append({"kind":"contact","from":name,"to":target,"objects":[a,b]})
+    for target,rule in supports:
+        rows = by_id[target].setdefault("support", [])
+        if rule not in rows:
+            rows.append(rule)
+    for task in ordered:
+        if len(task.get("contact", [])) > 8 or len(task.get("support", [])) > 12:
+            raise ValueError(f"{task['id']}: too many compiled relationships for one milestone")
+    return ordered,moves
+
+
 class ConstructionPlan:
     def __init__(self, proposal, revision):
         validate(proposal, PLAN)
         if proposal["revision"] != revision:
             raise ValueError(f"Plan revision must be {revision}")
-        self.tasks = deepcopy(proposal["tasks"])
+        self.tasks, self.relationship_moves = schedule_relationships(deepcopy(proposal["tasks"]))
         earlier, objects = set(), set()
         self.contracts = {}
         for task in self.tasks:
@@ -104,7 +198,8 @@ class ConstructionPlan:
         return {"tasks": self.tasks, "completed": self.completed,
                 "geometry_contracts": self.contracts,
                 "active": active["id"] if active else None,
-                "active_objects": self.allowed(active) if active else []}
+                "active_objects": self.allowed(active) if active else [],
+                "relationship_moves": self.relationship_moves}
 
     def automatic_proposal(self, revision, attempted):
         task = self.active
