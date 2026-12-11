@@ -132,3 +132,39 @@ The merged branch retains cinematic telemetry, path-relative `attachment` (local
 ## Incremental blueprints
 
 Live plans may declare more objects than one four-operation worker batch. A validated partial build is accepted and missing names remain explicit obligations. The task cannot verify until all declared geometry exists, passes certification and satisfies its relationships. A later blueprint may only create missing declared objects, never duplicate an existing identity. Explicit strict plan validation remains available. The workspace displays terminal errors and pending blueprint names. No missing geometry is invented by the host.
+
+
+## Typed geometry compiler and bounded recovery
+
+New proposals use `raw_mesh(vertices,faces)`, `loft_mesh(profile,sections)`,
+or `sweep_mesh(path,radii,sides)` and their `replace_*` variants. The public
+registry validates each representation's required/exclusive keys; it lowers
+the validated operation to the existing worker protocol. Legacy saved
+`mesh` / `replace_mesh` operations remain readable. Empty placeholder arrays,
+explicit repeated closing profile points, XY points with zero Z, uniform
+scale/radius shorthand, and redundant unit/uniform XYZ scale are normalized.
+Conflicting nonempty representations, arbitrary missing shape parameters and
+nonpositive dimensions remain errors, not guesses.
+
+Geometry payload preflight happens during plan compilation and repair, before
+worker execution. A malformed in-scope initial batch is deferred with its
+diagnostics without discarding other valid tasks or deleting any obligations.
+Identity/scope, input ordering and reference checks still apply. The final
+milestone requires all planned geometry and existing certification constraints.
+
+A valid model execute batch for an active task is itself a compiled blueprint;
+the runner no longer requires resubmission using a separate blueprint envelope.
+The same checked batch can be submitted in either form. Rejected batches use
+canonical fingerprints independent of reason strings, numeric spelling, aliases
+and empty placeholders. Two rejected construction attempts with the same
+representation for a target at one revision require a different representation
+for that target. The model must select the alternate geometry parameters;
+the host does not invent a substitute asset or discard obligations. Six rejected
+actions at one task/revision without progress stop with construction_blocked.
+The accepted checkpoint is preserved and the report records recovery context.
+Valid geometry may still fail later Blender or milestone certification; the
+compiler does not prove arbitrary solid validity.
+
+Run `python -m pytest tests/test_mesh_operation_formats.py tests/test_blueprint_recovery.py -q -rs`
+with Blender configured, then the full suite. Real model quality is a separate
+benchmark.

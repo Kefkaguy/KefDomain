@@ -15,7 +15,8 @@ sys.path.insert(0, str(ROOT))
 
 from src.construction_actions import ObjectNames, parse_action, summarize_batch
 from src.blueprint_compiler import RepairBudget, batch_fingerprint, preflight
-from src.construction_plan import BLUEPRINT_PLAN, ConstructionPlan
+from src.construction_plan import MODEL_BLUEPRINT_PLAN, ConstructionPlan
+from src.procedural_mesh import InvalidFace
 from src.construction_resources import ResourceMonitor
 from src.construction_review import parse_review, render_review, review_prompt
 from src.reference_space import ReferenceSpace
@@ -147,6 +148,8 @@ def run(args):
     repair_budget = RepairBudget()
     reviews = []
     automatic_attempted = set()
+    consumed_blueprints = set()
+    model_compiled = 0
     automatic_accepted = set()
     model_turns = 0
     planning_failures = 0
@@ -225,7 +228,7 @@ def run(args):
                     report["elapsed_seconds"] = args.seconds - tx.time_left()
                     write_json(output / "v2-report.json", report)
                     auto_finish = plan is not None and plan.active is None
-                    auto_build = plan.automatic_proposal(tx.revision, automatic_attempted) if plan else None
+                    auto_build = plan.automatic_proposal(tx.revision, consumed_blueprints) if plan else None
                     if model_turns >= args.turns and not auto_finish and auto_build is None:
                         report["status"] = "turn_limit_reached"
                         break
@@ -261,7 +264,7 @@ def run(args):
                               "Relations: part_of, depends_on, attached_to, supports, aligned_with, adjacent_to, same_assembly. "
                               "Do not present model assertions as measured or user-approved facts. "
                               "Before edits, inspect dependencies; an affected object is not automatically wrong. "
-                              "Prefer deterministic profile/sections lofts for irregular solids; do not hand-write indices when a loft or primitive works. "
+                              "Prefer loft_mesh or sweep_mesh for irregular solids; do not hand-write indices when a procedural operation works. "
                               "Use implicit_mesh for CSG volume construction when useful, or conventional editable primitives "
                               "and mesh operations for crisp low-poly features. "
                               "Request spatial information using {\"action\":\"query\",\"name\":\"tool\","
@@ -294,7 +297,7 @@ def run(args):
                                 "Use arrays of names for closed and material. Empty objects are allowed "
                                 "only for an assembly check with dependencies or measured contact. "
                                 "Include build:[{op,params},...] of 1..4 complete mathematical operations for every task creating geometry. "
-                                "The host executes these without asking you again. Use create/mesh with rgba to combine creation and coloring. "
+                                "The host executes valid batches without asking again. Use create, loft_mesh, sweep_mesh or raw_mesh with rgba to combine creation and coloring. "
                                 "Prefer profile/sections or path/radii instead of raw face indices. "
                                 "For support, optional uv:[u,v] in 0..1 sets relative XY on the lower object footprint; "
                                 "the engine solves height from the actual surface. Do not guess support Z. "
@@ -327,10 +330,11 @@ def run(args):
                                 f"Missing objects for active task: {json.dumps(plan.missing_objects(scene))}. "
                                 "If this list is nonempty, create up to four missing objects only; use current geometry to determine placement. "
                                 f"Recovery state: {bounded(repair_budget.context(tx.revision,plan.active['id']), 2400) if plan.active else '{}'}\n"
+                                f"Deferred blueprint: {bounded(plan.blueprint_errors.get(plan.active['id'],{}),2400) if plan.active else '{}'}\n"
                                 "If avoid lists a failed strategy for an object, switch representation: loft_mesh for polygon profiles, sweep_mesh for radial taper/path, raw_mesh for explicit faces, create for appropriate primitives, implicit_mesh for solid CSG. Preserve the requested shape and constraints. If no valid alternative exists, report block. "
                                 "Use recalculate_normals to fix only face orientation. repair_mesh can remove "
                                 "unused vertices and fill simple holes with fill_holes=true. Ambiguous "
-                                "nonmanifold topology needs replace_mesh under the existing name. "
+                                "nonmanifold topology needs replace_raw_mesh, replace_loft_mesh or replace_sweep_mesh under the existing name. "
                                 "Read geometry_contracts diagnostics and never mark an invalid mesh complete.\n"
                             )
                     if evidence:
@@ -354,6 +358,7 @@ def run(args):
                                                   "reason": "All planned milestones verified; automatic review"})
                             elif auto_build is not None:
                                 automatic_attempted.add(plan.active["id"])
+                                consumed_blueprints.add(plan.active["id"])
                                 raw = json.dumps(auto_build)
                             else:
                                 model_turns += 1
@@ -363,7 +368,7 @@ def run(args):
                                         args.endpoint, args.model, prompt, images, timeout=tx.time_left(),
                                         api_key=os.getenv("KEFDOMAIN_API_KEY"),
                                         max_tokens=max(max_tokens,4096) if not direct and plan is None else max_tokens,
-                                        **({"schema": BLUEPRINT_PLAN} if command and not direct and not plan else {}),
+                                        **({"schema": MODEL_BLUEPRINT_PLAN} if command and not direct and not plan else {}),
                                     )
                                 finally:
                                     report["timings"]["model_seconds"].append(round(monotonic() - model_start, 3))
@@ -391,7 +396,7 @@ def run(args):
                                         "blueprint_errors": {name:row["detail"] for name,row in plan.blueprint_errors.items()}}
                         elif action == "blueprint" and plan:
                             plan.update_blueprint(item, before, scene)
-                            automatic_attempted.discard(plan.active["id"])
+                            consumed_blueprints.discard(plan.active["id"])
                             feedback = {"status": "blueprint_updated", "task": plan.active["id"]}
                         elif action == "verify" and plan:
                             feedback = plan.verify(item, before, scene, world)
@@ -478,12 +483,15 @@ def run(args):
                                 feedback = summarize_batch(tx.execute(proposal, reference))
                                 if plan and tx.revision != before:
                                     if auto_build is None:
-                                        automatic_attempted.add(plan.active["id"])
+                                        consumed_blueprints.add(plan.active["id"])
+                                        model_compiled += 1
                                     if auto_build is not None and feedback["status"] == "accepted":
                                         automatic_accepted.add(plan.active["id"])
                                     plan.record_accepted(proposal, tx.revision)
                                 if feedback["status"] == "rejected":
                                     rejections[fingerprint] = feedback.get("detail", "rejected")[:350]
+                    except InvalidFace as exc:
+                        feedback = {"status":"rejected","code":exc.code,"detail":str(exc)}
                     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, OSError,
                             subprocess.SubprocessError) as exc:
                         feedback = {"status": "rejected", "detail": str(exc)}
@@ -506,7 +514,7 @@ def run(args):
                             feedback["task_check"] = verification
                             feedback["active_task"] = plan.active["id"] if plan.active else None
                             feedback["missing_objects"] = plan.missing_objects(current_scene)
-                    if task_before and feedback.get("status") == "rejected" and tx.revision == before:
+                    if task_before and isinstance(feedback,dict) and feedback.get("status") == "rejected" and tx.revision == before:
                         repair_budget.record(before,task_before,item,feedback)
                         feedback["recovery"] = repair_budget.context(before,task_before)
                     history.append({"action": action, "revision": tx.revision,
@@ -527,11 +535,11 @@ def run(args):
                                                "source": "host" if auto_finish or auto_build is not None else "model",
                                                "feedback": bounded(feedback)})
                     write_json(output / "v2-report.json", report)
-                    if task_before and tx.revision == before and repair_budget.context(before,task_before)["failures"] >= 6:
-                        report.update(status="construction_blocked", reason=f"{task_before}: six rejected actions without progress; " + str(feedback.get("detail","Unresolved construction failure")))
-                        break
                     if transport_failures >= 3:
                         report.update(status="model_unavailable", reason=feedback["detail"])
+                        break
+                    if task_before and tx.revision == before and repair_budget.context(before,task_before)["failures"] >= 6:
+                        report.update(status="construction_blocked", reason=f"{task_before}: six rejected actions without progress; " + str(feedback.get("detail","Unresolved construction failure")))
                         break
                     if not transport_failures and not direct and plan is None and isinstance(feedback, dict) and feedback.get("status") == "rejected":
                         planning_failures += 1
@@ -555,6 +563,7 @@ def run(args):
         report["planning_failures"] = planning_failures
         report["automatic_blueprint_tasks"] = sorted(automatic_attempted)
         report["automatic_blueprint_accepted"] = sorted(automatic_accepted)
+        report["compiled_model_batches_accepted"] = model_compiled
         report["recovery"] = [{"revision":rev,"task":task,**repair_budget.context(rev,task)}
                               for (rev,task),state in repair_budget.states.items() if state["failures"]]
         report["geometry_state"] = ("milestones_verified" if plan and plan.active is None

@@ -21,6 +21,26 @@ def preflight(proposal):
     return proposal
 
 
+def check_inputs(proposal, existing):
+    """Check batch-local ordering and source identities before worker launch."""
+    available = set(existing)
+    for index, step in enumerate(proposal["operations"]):
+        op, params = step["op"],step["params"]
+        reads = [params[k] for k in ("target","source","surface") if k in params]
+        reads.extend(n["source"] for n in params.get("nodes",[]) if n["kind"] == "mesh")
+        missing = sorted(set(reads)-available)
+        if missing:
+            raise ValueError(f"operations[{index}]: referenced objects do not exist yet: {missing}")
+        if op in CREATE_OPS:
+            name = params["id"]
+            if name in available:
+                raise ValueError(f"operations[{index}]: object {name} already exists")
+            available.add(name)
+        elif op == "remove":
+            available.remove(params["target"])
+    return proposal
+
+
 def compile_build(build, revision):
     return preflight(decision(json.dumps({"action":"execute", "revision":revision,
         "reason":"Compile executable blueprint", "operations":build}), revision))
@@ -56,7 +76,9 @@ def batch_fingerprint(item):
             step["op"] = MESH_ALIASES.get(public,(public,None))[0]
             step["params"] = params
         except (ValueError, TypeError, KeyError):
-            step["op"] = MESH_ALIASES.get(step.get("op"),(step.get("op"),None))[0]
+            op = step.get("op")
+            if isinstance(op,str):
+                step["op"] = MESH_ALIASES.get(op,(op,None))[0]
         normalized.append(step)
     body = {"revision":item.get("revision"), "operations":normalized,
             "constraints":item.get("constraints",{}), "optimize":item.get("optimize")}
@@ -68,6 +90,8 @@ def family(step):
     if not isinstance(step,dict) or not isinstance(step.get("params"),dict):
         return None
     op,p = step.get("op"),step["params"]
+    if not isinstance(op,str):
+        return None
     if op in MESH_ALIASES:
         return MESH_ALIASES[op][1]
     if op in {"mesh","replace_mesh"}:
@@ -115,8 +139,8 @@ class RepairBudget:
                     state["families"][key] = count
                     if count >= 2:
                         state["avoid"].setdefault(target,set()).add(kind)
-        state["last"] = {"detail":feedback.get("detail",feedback.get("code","Rejected")),
-                         "operations":rows}
+        state["last"] = {"detail":str(feedback.get("detail",feedback.get("code","Rejected")))[:1000],
+                         "operations_json":json.dumps(rows,ensure_ascii=True)[:1800]}
         return state["failures"]
 
     def guard(self,revision,task,item):

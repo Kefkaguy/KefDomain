@@ -214,6 +214,10 @@ def normalize_mesh_step(step):
     profile = params.get("profile")
     if isinstance(profile,list) and len(profile) >= 4 and profile[0] == profile[-1]:
         params["profile"] = profile[:-1]
+    if isinstance(params.get("profile"),list):
+        points = params["profile"]
+        if points and all(isinstance(p,list) and len(p) == 3 and type(p[2]) in (int,float) and p[2] == 0 for p in points):
+            params["profile"] = [p[:2] for p in points]
     sections = params.get("sections")
     if isinstance(sections,list):
         for section in sections:
@@ -224,10 +228,17 @@ def normalize_mesh_step(step):
                 section["scale"] = [scale,scale]
             elif isinstance(scale,list) and len(scale) == 1:
                 section["scale"] = [scale[0],scale[0]]
-            elif isinstance(scale,list) and len(scale) == 3 and type(scale[2]) in (int,float) and scale[2] == 1:
-                # Z comes from center[2]; a unit Z scale has no effect.
+            elif isinstance(scale,list) and len(scale) == 3 and type(scale[2]) in (int,float) and (scale[2] == 1 or scale[0] == scale[1] == scale[2]):
+                # A unit Z or an explicit uniform XYZ scale is redundant for an XY profile.
                 section["scale"] = scale[:2]
 
+    path = params.get("path")
+    radii = params.get("radii")
+    if isinstance(path,list) and 2 <= len(path) <= 24:
+        if type(radii) in (int,float):
+            params["radii"] = [radii]*len(path)
+        elif isinstance(radii,list) and len(radii) == 1:
+            params["radii"] = radii*len(path)
     internal, chosen = MESH_ALIASES.get(op,(op,None))
     keys = set(params) & set(MESH_INPUT)
     complete = [name for name,required in MESH_FORMATS.items() if set(required) <= keys]

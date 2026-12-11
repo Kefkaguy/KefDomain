@@ -3,14 +3,14 @@
 import json
 from copy import deepcopy
 
-from src.blueprint_compiler import compile_build
+from src.blueprint_compiler import check_inputs, compile_build
 
 from src.spatial_registry import (
     DECISION_SCHEMA,
     CREATE_OPS,
     ID,
     array,
-    decision,
+    MODEL_OPS,
     enum,
     integer,
     number,
@@ -51,6 +51,8 @@ PLAN = record({"action": enum("plan"), "revision": integer(0, 100),
                "tasks": array(TASK, 1, 16)})
 BLUEPRINT_PLAN = deepcopy(PLAN)
 BLUEPRINT_PLAN["properties"]["tasks"]["items"]["required"].append("build")
+MODEL_BLUEPRINT_PLAN = deepcopy(BLUEPRINT_PLAN)
+MODEL_BLUEPRINT_PLAN["properties"]["tasks"]["items"]["properties"]["build"]["items"]["properties"]["op"] = enum(*MODEL_OPS)
 VERIFY = record({"action": enum("verify"), "revision": integer(0, 100), "task": ID})
 CREATES = {"create", "mesh", "implicit_mesh", "duplicate"}
 
@@ -266,12 +268,14 @@ class ConstructionPlan:
                     raise ValueError(f"{name}: executable build must create every new declared object exactly once")
                 try:
                     compiled = compile_build(task["build"],revision)
+                    if require_blueprints:
+                        check_inputs(compiled,known)
                 except (ValueError,TypeError,KeyError) as exc:
                     if not allow_partial:
                         raise
                     # Keep the task and all its obligations; only the invalid batch
                     # is deferred. Other milestones can still execute.
-                    self.blueprint_errors[name] = {"detail":str(exc),"operations":deepcopy(task["build"])}
+                    self.blueprint_errors[name] = {"detail":str(exc),"operations_json":json.dumps(task["build"])[:4000]}
                     task["build"] = []
                 else:
                     task["build"] = compiled["operations"]
@@ -282,6 +286,7 @@ class ConstructionPlan:
         self.repair_revisions = {}
         self.last_diagnostics = {}
         self.procedural_history = []
+        self.explicit_blueprints = set()
         self.allow_partial = allow_partial
         self.pending_blueprints = {}
         if require_blueprints:
@@ -305,7 +310,7 @@ class ConstructionPlan:
     def automatic_proposal(self, revision, attempted):
         task = self.active
         if (not task or not task.get("build") or task["id"] in attempted
-                or task["id"] in self.repair_revisions):
+                or (task["id"] in self.repair_revisions and task["id"] not in self.explicit_blueprints)):
             return None
         return {"action":"execute","revision":revision,
                 "reason":f"Compile declared spatial blueprint: {task['id']}",
@@ -324,6 +329,7 @@ class ConstructionPlan:
         """Keep exact accepted construction/repair parameters for replay and inspection."""
         if self.active:
             self.blueprint_errors.pop(self.active["id"],None)
+            self.explicit_blueprints.discard(self.active["id"])
         self.procedural_history.append({"revision": revision,
             "task": self.active["id"] if self.active else None,
             "operations": deepcopy(proposal["operations"])})
@@ -358,13 +364,16 @@ class ConstructionPlan:
                 raise ValueError("Blueprint may create only missing declared objects, once each: " + ", ".join(sorted(missing)))
             if missing and not entries:
                 raise ValueError("Blueprint must create at least one missing object: " + ", ".join(sorted(missing)))
+            check_inputs(proposal,scene)
         self.active["build"] = deepcopy(proposal["operations"])
+        self.explicit_blueprints.add(self.active["id"])
         self.blueprint_errors.pop(self.active["id"],None)
         return proposal
 
     def check_execution(self,proposal,scene):
         """A model execute is already a complete blueprint; no rewrapping required."""
         self.check_scope(proposal)
+        check_inputs(proposal,scene)
         creates = [s["params"]["id"] for s in proposal["operations"] if s["op"] in CREATES]
         if set(creates) - set(self.missing_objects(scene)) or len(creates) != len(set(creates)):
             raise ValueError("Create only missing declared objects, once each")
