@@ -538,7 +538,10 @@ def run(args):
                         repair_guard.reject(proposed_batch or item,feedback.get("detail",str(feedback.get("failures","rejected"))),
                                             feedback.get("operation_index"),geometry_failure=geometry_failure)
                         recovery_events.append({"task":plan.active["id"],"revision":before,
-                                                "guidance":repair_guard.guidance()})
+                                                "failed_attempts":repair_guard.failures,
+                                                "avoid":repair_guard.guidance()["avoid"],
+                                                "detail":repair_guard.last["detail"][:600],
+                                                "response_file":f"turn-{turn+1:03d}.json"})
                         feedback["repair_guidance"] = {"failed_attempts":repair_guard.failures,
                                                       "avoid":repair_guard.guidance()["avoid"]}
                     history.append({"action": action, "revision": tx.revision,
