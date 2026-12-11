@@ -60,7 +60,7 @@ def test_bounds_objective_has_target_and_weight():
 
 def test_prompt_catalog_exposes_actual_ranges_and_primitive_behavior():
     prompt = prompt_catalog()
-    assert "segments?:integer[8,64]" in prompt
+    assert "segments?:integer[3,64]" in prompt
     assert "segments?:integer[1,4]" in prompt
     assert "cuts?:integer[1,3]" in prompt
     assert "omit segments for box, plane and icosphere" in prompt

@@ -290,8 +290,9 @@ def decision(raw, revision):
     for index, step in enumerate(value["operations"]):
         params = step["params"]
         validate(params, OPERATIONS[step["op"]].parameters, f"operations[{index}]")
-        if step["op"] == "create" and params["kind"] == "sphere" and params.get("segments", 16) < 6:
-            raise ValueError("UV sphere requires at least 6 segments")
+        if step["op"] == "create" and "segments" in params:
+            minimum = 3 if params["kind"] in {"cone", "cylinder"} else 6 if params["kind"] == "sphere" else 8
+            validate(params["segments"], integer(minimum, 64), f"operations[{index}].segments")
         if step["op"] == "implicit_mesh":
             from src.implicit_geometry import validate_nodes
 

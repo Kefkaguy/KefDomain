@@ -15,6 +15,10 @@ TASK = record({
     "geometry": array(record({"object": ID, "kind": enum("solid", "surface")}), 0, 12),
     "closed": array(ID, 0, 12),
     "material": array(ID, 0, 12),
+    "alignment": array(record({"object": ID, "axis": integer(0, 2),
+                                "min_ratio": number(1, 1000)}), 0, 12),
+    "support": array(record({"upper": ID, "lower": ID, "tolerance": number(.000001, 1),
+                              "max_overlap": number(0, 10000)}), 0, 12),
     "contact": array(record({"objects": array(ID, 2, 2),
                              "tolerance": number(0.000001, 1)}), 0, 8),
 })
@@ -41,7 +45,7 @@ class ConstructionPlan:
                 raise ValueError("Task IDs must be unique; dependencies and parents must occur earlier")
             if len(set(parts)) != len(parts):
                 raise ValueError(f"{name}: duplicate object names")
-            if not parts and not (after or task.get("contact")):
+            if not parts and not (after or task.get("contact") or task.get("support")):
                 raise ValueError(f"{name}: an assembly-only task needs dependencies or measured contact")
             explicit = task.get("geometry", [])
             if (len({row["object"] for row in explicit}) != len(explicit)
@@ -66,6 +70,12 @@ class ConstructionPlan:
                 a, b = relation["objects"]
                 if a == b or {a, b} - objects:
                     raise ValueError(f"{name}: contact requires two known, distinct objects")
+            for rule in task.get("alignment", []):
+                if rule["object"] not in parts:
+                    raise ValueError(f"{name}: alignment must target a task object")
+            for rule in task.get("support", []):
+                if rule["upper"] == rule["lower"] or {rule["upper"], rule["lower"]} - objects:
+                    raise ValueError(f"{name}: support requires distinct known objects")
             earlier.add(name)
         self.completed = {}
         self.repair_scopes = {}
@@ -121,6 +131,32 @@ class ConstructionPlan:
                 failures.append(f"{name}: geometry not synchronized; certification unavailable")
             if name in task.get("material", []) and not row.get("assigned_colors", row["materials"]):
                 failures.append(f"{name}: missing material")
+        for rule in task.get("alignment", []):
+            name, axis = rule["object"], rule["axis"]
+            bounds = scene.get(name, {}).get("evaluated", {}).get("bounds")
+            if not bounds:
+                failures.append(f"{name}: missing alignment bounds")
+                continue
+            size = [b-a for a,b in zip(*bounds)]
+            if size[axis] < rule["min_ratio"] * max(size[k] for k in range(3) if k != axis):
+                failures.append(f"{name}: expected extent dominance along world axis {axis}; extents={size}")
+        for rule in task.get("support", []):
+            upper, lower = rule["upper"], rule["lower"]
+            ub = scene.get(upper, {}).get("evaluated", {}).get("bounds")
+            lb = scene.get(lower, {}).get("evaluated", {}).get("bounds")
+            if not ub or not lb or upper not in ids or lower not in ids:
+                failures.append(f"{upper} / {lower}: support geometry missing")
+                continue
+            tol = rule["tolerance"]
+            if (ub[0][2] < lb[1][2] - rule["max_overlap"] - tol
+                    or ub[0][2] > lb[1][2] + tol
+                    or (ub[0][2] + ub[1][2]) <= (lb[0][2] + lb[1][2])
+                    or any(min(ub[1][k], lb[1][k]) < max(ub[0][k], lb[0][k])-tol for k in (0,1))):
+                failures.append(f"{upper} / {lower}: invalid vertical placement or footprint overlap")
+                continue
+            result = world.contact(ids[upper], ids[lower], pair_budget=4000, tolerance=tol)
+            if result["status"] != "surface_contact":
+                failures.append(f"{upper} / {lower}: support contact unconfirmed ({result['status']})")
         if not failures and task.get("contact"):
             for relation in task["contact"]:
                 a, b = relation["objects"]
