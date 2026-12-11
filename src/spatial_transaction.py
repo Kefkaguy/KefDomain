@@ -41,6 +41,8 @@ class Transactions:
         self.revision = 0
         self.geometry_contracts = {}
         self.support_rules = []
+        self.span_rules = []
+        self.contact_rules = []
         self.attachment_rules = []
         self.surface_attachment_rules = []
         self.alignment_rules = []
@@ -151,8 +153,8 @@ class Transactions:
     def execute(self, proposal, reference=None):
         if proposal["revision"] != self.revision:
             return failure("stale_revision", f"Expected revision {self.revision}")
-        from src.spatial_registry import decision
         from src.procedural_mesh import InvalidFace
+        from src.spatial_registry import decision
 
         try:
             proposal = decision(json.dumps(proposal),self.revision)
@@ -210,8 +212,20 @@ class Transactions:
                     mesh_payload(step["params"])
                 except InvalidFace as exc:
                     return {**failure(exc.code, str(exc)), "operation_index": index}
+        spans = list(self.span_rules)
+        contacts = list(self.contact_rules)
+        for step in proposal["operations"]:
+            for rule in step["params"].get("span", []):
+                if rule not in spans:
+                    spans.append(rule)
+                for side in ("start", "end"):
+                    joint = {"objects": [rule["object"], rule[side]], "tolerance": rule["tolerance"]}
+                    if joint not in contacts:
+                        contacts.append(joint)
         return self.worker({"mode": "apply", "decision": proposal, "revision": self.revision,
                             "geometry_contracts": self.geometry_contracts,
+                            "span_rules": spans,
+                            "contact_rules": contacts,
                             "attachment_rules": self.attachment_rules,
                             "surface_attachment_rules": self.surface_attachment_rules,
                             "alignment_rules": self.alignment_rules,

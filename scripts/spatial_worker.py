@@ -196,9 +196,14 @@ def execute(job, directory):
             proposal = decision(json.dumps(job["decision"]), job["revision"])
             constraints = proposal.get("constraints", {})
             affected = set()
+            unscaled_primitives = set()
             for index, step in enumerate(proposal["operations"]):
                 p = step["params"]
                 mutation = p.get("id", p.get("target"))
+                if step["op"] == "create" and p["kind"] in {"box", "cylinder"} and "scale" not in p:
+                    unscaled_primitives.add(mutation)
+                elif "scale" in p:
+                    unscaled_primitives.discard(mutation)
                 if step["op"] != "surface_query" and mutation in constraints.get("protected", []):
                     raise Rejected("protected_changed", f"Operation targets protected object {mutation}")
                 if step["op"] == "remove" and mutation in affected:
@@ -240,24 +245,40 @@ def execute(job, directory):
                     after, current = collect()
                     completed.append({"operation": "solve_alignment", "affected": [name],
                                       "measurement": {"axis": axis, "scale": factors[axis]}})
-            from src.spatial_synthesis import attachment_delta
             from src.scene_mesh import TriangleMesh
-            from src.spatial_blender import object_by_id, static_transform
+            from src.spatial_blender import fit_span, object_by_id, static_transform
+            from src.spatial_synthesis import attachment_delta, span_endpoints
 
-            pending = [("path",r,r["object"],r["to"]) for r in job.get("attachment_rules", []) if r["object"] in affected]
-            pending += [("surface",r,r["child"],r["parent"]) for r in job.get("surface_attachment_rules", []) if r["child"] in affected]
-            pending += [("support",r,r["upper"],r["lower"]) for r in job.get("support_rules", []) if r["upper"] in affected]
+            pending = []
+            for kind, key, child_key, parents in (
+                ("path", "attachment_rules", "object", ("to",)),
+                ("surface", "surface_attachment_rules", "child", ("parent",)),
+                ("support", "support_rules", "upper", ("lower",)),
+                ("span", "span_rules", "object", ("start", "end")),
+            ):
+                for rule in job.get(key, []):
+                    if rule[child_key] in affected:
+                        pending.append((kind, rule, rule[child_key], tuple(rule[k] for k in parents)))
             if len({row[2] for row in pending}) != len(pending):
                 raise Rejected("relationship_conflict","One automatic placement per object")
             while pending:
                 moving = {row[2] for row in pending}
-                ready = [row for row in pending if row[3] not in moving]
+                ready = [row for row in pending if moving.isdisjoint(row[3])]
                 if not ready:
                     raise Rejected("placement_cycle","Cyclic placement relationships")
-                for kind,rule,child,parent in ready:
-                    if child not in current or parent not in current:
-                        raise Rejected("placement_missing",f"Missing geometry: {child} / {parent}")
-                    if kind == "path":
+                for kind,rule,child,parents in ready:
+                    parent = parents[0]
+                    if child not in current or not set(parents).issubset(current):
+                        raise Rejected("placement_missing",f"Missing geometry: {child} / {parents}")
+                    if kind == "span":
+                        endpoints = [current[name][1] for name in parents]
+                        hits = span_endpoints(*(TriangleMesh(m.points, m.triangles) for m in endpoints), rule)
+                        width = fit_span(object_by_id(child), *map(Vector, hits),
+                                         default_width=child in unscaled_primitives)
+                        completed.append({"operation": "solve_span", "affected": [child],
+                                          "measurement": {"endpoints": [list(p) for p in hits],
+                                                          "cross_section": width}})
+                    elif kind == "path":
                         params = {key:rule[key] for key in ("path","at","anchor","up","direction")}
                         params.update(target=child,surface=parent)
                         result = apply({"op":"attach_path","params":params})
@@ -296,7 +317,7 @@ def execute(job, directory):
                                           "affected":[child],"measurement":measurement})
                     bpy.context.view_layer.update()
                     after,current = collect()
-                    pending.remove((kind,rule,child,parent))
+                    pending.remove((kind,rule,child,parents))
             changes = enforce(before, after, previous, current, constraints, affected)
             if affected and not changes:
                 raise Rejected("no_change", "Batch did not produce a measured change")
@@ -312,6 +333,24 @@ def execute(job, directory):
                         raise Rejected("geometry_contract",
                                        f"{name}: {certificate['status']} {kind} — " +
                                        "; ".join(certificate["failures"]))
+            # A valid solid can still float. Reject a failed joint before publication.
+            from src.shape_analysis import contact
+
+            meshes = {}
+            for rule in job.get("contact_rules", []):
+                a, b = rule["objects"]
+                if affected.isdisjoint((a, b)) or a not in current or b not in current:
+                    continue  # Partial batch: the missing endpoint is still a plan obligation.
+                for name in (a, b):
+                    if name not in meshes:
+                        mesh = current[name][1]
+                        meshes[name] = TriangleMesh(mesh.points, mesh.triangles)
+                result = contact(meshes[a], meshes[b], 250000, rule["tolerance"])
+                if result["status"] != "surface_contact":
+                    raise Rejected("contact_unsatisfied",
+                                   f"{a} / {b}: {result['status']}, gap bounds "
+                                   f"[{result['lower_bound']:.6g}, {result['upper_bound']:.6g}], "
+                                   f"tolerance {rule['tolerance']}. Correct the placement in this batch.")
         camera = camera_settings(after)
         if job["mode"] in {"reconstruct", "reference_baseline"}:
             from src.reference_blender import assemble, ray_measure

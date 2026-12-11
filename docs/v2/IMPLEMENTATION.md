@@ -104,6 +104,72 @@ selected accepted revision as the source of a new run. The server verifies check
 ancestry and hashes before using an earlier revision. Add `--server-exe` and
 `--server-model` to have it start and stop the local model per job.
 
+The workspace defaults to 40 model turns and 40 Blender calls per job. Set
+`--turns` and `--worker-calls` separately on the workspace server to change
+them. Initialization consumes a Blender call. Queries, rejected proposals and
+repairs can consume model turns without creating a revision. The standalone
+runner still defaults to 24 of each. Both paths retain the one-hour time limit
+unless the standalone runner receives a different `--seconds` value.
+
+When a run stops, open its `v2-report.json`. The `unfinished` field identifies
+the active task, remaining task count and most recent rejection when available.
+The numbered feedback files contain the measurements. An offline workspace
+means the browser could not reach the local server. A completed run can still
+be inspected by starting the workspace with that run's `scene-space.sqlite3`.
+
+### Joint and opening regression
+
+Use a `span` on a task to fit a straight member between two parent meshes.
+The planner can also provide a one-element `span` array inside `create.params`
+for a new box or cylinder. The following rule attaches the lower end near the
+positive X side of the body and the upper end to the deck underside.
+
+```json
+{
+  "object": "Brace",
+  "start": "Body",
+  "end": "Deck",
+  "start_at": [1, 0.5, 0.77],
+  "end_at": [0.945, 0.5, 0],
+  "tolerance": 0.001
+}
+```
+
+Seeds are normalized coordinates in each parent's world bounding box. The
+worker projects them onto the respective surfaces and fits the member's local
+Z axis between those points while preserving its explicit cross section.
+For a new box or cylinder without a scale, the default width and depth are
+10% of the measured span length. Specify scale to override this. Tolerance
+defaults to 0.001 scene units. The worker checks the centerline against both
+parents and checks both surface contacts before publishing. These checks do
+not guarantee clearance of the full member, load capacity or stability.
+Other declared contacts are also checked as soon as both objects exist in a
+batch involving either object. An ordering dependency alone never implies a joint.
+
+For an opening, use an edit task on the existing wall with `cut_loft`. Supply
+`target`, a simple local XY `profile`, increasing Z `sections` and an optional
+world transform. Set `surface_snap` to true to translate the cutter along its
+local Z axis until its world bounding-box center lies on the nearest wall.
+When the field is omitted, the worker only snaps a missed opening whose center
+is within one cutter depth of the wall. Use false to require the exact position.
+Feedback records cutter translation and removed volume for each accepted cut.
+The worker removes the temporary operand and rejects a cut that misses the
+surface or leaves the target volume unchanged. The general `boolean` operation
+continues to keep its source.
+
+To reproduce the 43-object example without a model, choose a fresh output
+directory and set `$blender` to the Blender executable.
+
+```powershell
+New-Item -ItemType Directory -Force outputs
+python benchmarks/watchtower_plan.py outputs/watchtower-plan.json
+python scripts/run_scene_world_agent.py --goal "Connected watchtower" --plan outputs/watchtower-plan.json --output outputs/tower-example --blender "$blender" --skip-review
+python scripts/scene_space_server.py outputs/tower-example/scene-space.sqlite3 --port 8767
+```
+
+Expect 14 accepted revisions and `geometry_state=milestones_verified`. The
+`agent_finish_unverified` status records that the visual model review was skipped.
+
 The runner and workspace use compressed SQLite pages for sleeping unsigned samples.
 `--page-mib` sets the compressed payload budget. Queries load matching revisions back
 into the existing bounded cache. Preload a page with the `prefetch` spatial tool.

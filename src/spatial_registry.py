@@ -4,8 +4,8 @@ import json
 import math
 from dataclasses import dataclass, replace
 
-from src.scene_plan import unique_keys
 from src.procedural_mesh import InvalidFace, mesh_payload
+from src.scene_plan import unique_keys
 
 MAX_BATCH = 4
 MAX_OBJECTS = 128
@@ -53,6 +53,12 @@ MESH_INPUT = {
     "sides": integer(3, 24),
 }
 COLOR = array(number(0, 1), 4, 4)
+DEFAULT_SPAN_TOLERANCE = .001
+SPAN = record({
+    "object": ID, "start": ID, "end": ID,
+    "start_at": array(number(0, 1), 3, 3),
+    "end_at": array(number(0, 1), 3, 3),
+}, {"tolerance": number(.000001, 1)})
 CONTACT = record({"target": ID, "surface": ID, "anchor": VECTOR,
                   "max_gap": POSITIVE}, {"up": VECTOR, "max_angle": number(0, 180)})
 CONSTRAINTS = record({}, {
@@ -89,7 +95,8 @@ class Operation:
 OPERATIONS = {
     "create": Operation("Create a generic primitive", record(
         {"id": ID, "kind": enum("box", "sphere", "icosphere", "cylinder", "cone", "frustum", "plane")},
-        {**TRANSFORM, "segments": integer(3, 64), "top_ratio": number(.000001, 1), "rgba": COLOR}), "Unused id", "Add one object", "Mesh exists",
+        {**TRANSFORM, "segments": integer(3, 64), "top_ratio": number(.000001, 1),
+         "rgba": COLOR, "span": array(SPAN, 1, 1)}), "Unused id", "Add one object", "Mesh exists",
         geometry="primitives"),
     "mesh": Operation("Create a mesh from raw indices, profile/sections loft, or path/radii sweep", record(
         {"id": ID}, {**MESH_INPUT, **TRANSFORM, "rgba": COLOR}),
@@ -149,7 +156,11 @@ OPERATIONS = {
     "join": Operation("Append source base mesh into the target coordinate system", record(
         {"target": ID, "source": ID}), "Distinct undecorated base meshes", "Append geometry; keep source",
         "Target gains source vertices"),
-    "boolean": Operation("Bake Blender Exact union, intersection or difference", record(
+    "cut_loft": Operation("Subtract a temporary closed profile loft, leaving only the edited target", record(
+        {"target": ID, "profile": MESH_INPUT["profile"], "sections": MESH_INPUT["sections"]},
+        {**TRANSFORM, "surface_snap": BOOL}), "Static closed target and intersecting loft", "Bake exact difference",
+        "Target volume decreases", space="local XY profile extruded along Z, world transform"),
+    "boolean": Operation("Bake Blender Exact union, intersection or difference, keeping the source", record(
         {"target": ID, "source": ID, "kind": enum("UNION", "INTERSECT", "DIFFERENCE")}),
         "Distinct static closed oriented meshes, target without modifiers", "Replace target mesh; keep source",
         "Nonempty valid mesh"),
@@ -383,7 +394,7 @@ def validate(value, schema, path="$", *, depth=0):
         )
     if kind == "string":
         if "enum" in schema and value not in schema["enum"]:
-            raise ValueError(f"{path}: expected one of {schema['enum']}")
+            raise ValueError(f"{path}: got {value[:80]!r}, expected one of {schema['enum']}")
         if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", 600):
             raise ValueError(f"{path}: invalid string length")
     if kind == "array":
@@ -393,8 +404,10 @@ def validate(value, schema, path="$", *, depth=0):
             validate(item, schema["items"], f"{path}[{i}]", depth=depth + 1)
     if kind == "object" and "properties" in schema:
         properties = schema["properties"]
-        if set(value) - properties.keys() or set(schema["required"]) - value.keys():
-            raise ValueError(f"{path}: missing or unexpected keys; expected {list(properties)}")
+        extra = sorted(set(value) - properties.keys())
+        missing = sorted(set(schema["required"]) - value.keys())
+        if extra or missing:
+            raise ValueError(f"{path}: missing={missing}, unexpected={extra}; allowed={list(properties)}")
         for key, item in value.items():
             validate(item, properties[key], f"{path}.{key}", depth=depth + 1)
 
@@ -420,7 +433,7 @@ def decision(raw, revision):
         try:
             public, params = normalize_mesh_step(step)
             validate(params, OPERATIONS[public].parameters, f"operations[{index}]")
-            if is_mesh:
+            if is_mesh or public == "cut_loft":
                 mesh_payload(params)
         except (ValueError,TypeError,KeyError,IndexError) as exc:
             if is_mesh:
@@ -431,6 +444,11 @@ def decision(raw, revision):
         if step["op"] == "create":
             if ("top_ratio" in params) != (params["kind"] == "frustum"):
                 raise ValueError("frustum requires top_ratio; other primitives do not accept it")
+            for rule in params.get("span", []):
+                rule.setdefault("tolerance", DEFAULT_SPAN_TOLERANCE)
+                if (params["kind"] not in {"box", "cylinder"} or rule["object"] != params["id"]
+                        or len({rule["object"], rule["start"], rule["end"]}) != 3):
+                    raise ValueError("span must fit this box or cylinder between two distinct parents")
         if step["op"] == "create" and "segments" in params:
             minimum = 3 if params["kind"] in {"cone", "cylinder", "frustum"} else 6 if params["kind"] == "sphere" else 8
             validate(params["segments"], integer(minimum, 64), f"operations[{index}].segments")

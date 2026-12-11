@@ -65,6 +65,7 @@ class WorkspaceRuns:
         target = job / "scene"
         command = [sys.executable, str(self.root / "scripts/run_scene_world_agent.py"),
                    "--output", str(target), "--blender", self.args.blender,
+                   "--turns", str(self.args.turns), "--worker-calls", str(self.args.worker_calls),
                    "--vision", "--goal=" + goal.strip()]
         if self.args.server_exe:
             command.extend(["--server-exe", str(self.args.server_exe),

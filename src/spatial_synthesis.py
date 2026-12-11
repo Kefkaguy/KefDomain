@@ -78,6 +78,29 @@ def relative_point(vertices, uvw):
                  for k in range(3))
 
 
+def span_endpoints(start, end, rule):
+    """Find two surface anchors with an unobstructed straight centerline."""
+    from src.scene_mesh import add, length, mul, sub
+    from src.spatial_queries import ray_hit
+
+    a, b = (mesh.nearest(relative_point(mesh.vertices, rule[key + "_at"]))["point"]
+            for mesh, key in ((start, "start"), (end, "end")))
+    axis = sub(b, a)
+    size = length(axis)
+    if size < 1e-6:
+        raise ValueError("Choose distinct surface points for the span")
+    middle = add(a, mul(axis, .5))
+    # Exclude the two intended contacts from the finite segment test.
+    inset = min(.01, max(1e-7, 2 * max(start.epsilon, end.epsilon) / size))
+    origin = add(a, mul(axis, inset))
+    for mesh, key in ((start, "start"), (end, "end")):
+        hit = ray_hit(mesh.vertices, mesh.triangles, origin, axis, size * (1 - 2 * inset))
+        if hit["hit"] or mesh.occupancy(middle, mesh.nearest(middle)["distance"]) == "inside":
+            raise ValueError(f"{rule['object']}: span crosses {rule[key]}. Choose facing surfaces. "
+                             "Keep both seeds on the same side for an exterior brace.")
+    return a, b
+
+
 def attachment_delta(child_vertices, parent_mesh, rule):
     """Translate a child anchor to a measured parent surface, preserving orientation."""
     anchor = relative_point(child_vertices,rule["anchor"])

@@ -347,6 +347,90 @@ def boolean(obj, source, kind, old):
     obj.data = mesh
 
 
+def cut_loft(obj, params, base):
+    """Bake a negative volume without registering a cutter as a scene part."""
+    from uuid import uuid4
+
+    if obj.modifiers or obj.data.shape_keys:
+        raise Rejected("unsupported_mesh", "Opening requires a static base mesh")
+    # Noise and taper can warp quads. Exact Boolean treats each face as planar,
+    # which can change the wall volume by more than the opening itself.
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(obj.data)
+        # Repeated cuts can also leave concave n-gons around a previous opening.
+        faces = [face for face in bm.faces if len(face.verts) > 3]
+        if faces:
+            bmesh.ops.triangulate(bm, faces=faces, quad_method="FIXED")
+            bm.to_mesh(obj.data)
+            obj.data.update()
+            bpy.context.view_layer.update()
+    finally:
+        bm.free()
+    cutter = create("mesh", {**params, "id": "Cut_" + uuid4().hex})
+    data = cutter.data
+    try:
+        bpy.context.view_layer.update()
+        operand = evaluated(cutter)
+        wall = surface(base)
+        center = (Vector(operand.bounds[0]) + Vector(operand.bounds[1])) / 2
+        axis = (cutter.matrix_world.to_3x3() @ Vector((0, 0, 1))).normalized()
+        hits = [wall.ray_cast(center, direction) for direction in (axis, -axis)]
+        nearest = min((h for h in hits if h[0] is not None), key=lambda h: h[3], default=None)
+        depth = (params["sections"][-1]["center"][2] - params["sections"][0]["center"][2])
+        depth = abs(depth * cutter.scale.z)
+        # Only repair a near miss. Preserve intentional offsets for intersecting
+        # cutters and provide an exact-position opt-out.
+        near_miss = ("surface_snap" not in params and nearest is not None
+                     and nearest[3] <= depth and not wall.overlap(surface(operand)))
+        shift = Vector((0, 0, 0))
+        if params.get("surface_snap") or near_miss:
+            if nearest is None:
+                raise Rejected("cut_missed", "Cut axis misses the target. Change location or rotation.")
+            shift = nearest[0] - center
+            cutter.location += shift
+            bpy.context.view_layer.update()
+            operand = evaluated(cutter)
+        if not wall.overlap(surface(operand)):
+            hint = ""
+            if nearest is not None:
+                suggested = [round(x, 6) for x in cutter.location + (nearest[0] - center)]
+                hint = f" Center on the nearest wall with location={suggested} or surface_snap=true."
+            raise Rejected("cut_missed", "Opening must intersect the target surface." + hint)
+        boolean(obj, cutter, "DIFFERENCE", base)
+    finally:
+        bpy.data.objects.remove(cutter, do_unlink=True)
+        bpy.data.meshes.remove(data)
+    bpy.context.view_layer.update()
+    before = base.quality()["signed_volume"]
+    after = evaluated(obj).quality()["signed_volume"]
+    if not before or not after or not 0 < after < before:
+        raise Rejected("cut_missed", "Cut must reduce solid volume. Check position, depth and rotation.")
+    return {"cutter_translation": list(shift), "removed_volume": before - after}
+
+
+def fit_span(obj, start, end, *, default_width=False):
+    """Fit local Z to two world-space hits, preserving any explicit thickness."""
+    static_transform(obj)
+    if obj.modifiers or obj.data.shape_keys or not obj.data.vertices:
+        raise Rejected("unsupported_mesh", "Use a static mesh for a span")
+    lower = Vector([min(v.co[i] for v in obj.data.vertices) for i in range(3)])
+    upper = Vector([max(v.co[i] for v in obj.data.vertices) for i in range(3)])
+    axis = end - start
+    if axis.length < 1e-6 or upper.z - lower.z < 1e-6:
+        raise Rejected("span_degenerate", "Choose distinct surface points and a nonzero local Z length")
+    _, rotation, scale = obj.matrix_world.decompose()
+    rotation = (rotation @ Vector((0, 0, 1))).rotation_difference(axis.normalized()) @ rotation
+    if default_width:
+        # A default unit cube can be wider than the gap it is meant to bridge.
+        scale.x = scale.y = axis.length * 0.1
+    scale.z = axis.length / (upper.z - lower.z)
+    matrix = Matrix.LocRotScale((start + end) / 2, rotation, scale)
+    matrix.translation -= matrix.to_3x3() @ ((lower + upper) / 2)
+    obj.matrix_world = matrix
+    return [abs(scale[i]) * (upper[i] - lower[i]) for i in (0, 1)]
+
+
 def attach(obj, surface_obj, params):
     static_transform(obj)
     hit = query(surface_obj, params["point"], max_distance=params.get("max_distance", 100_000.))
@@ -495,6 +579,8 @@ def apply(step):
             for i in selected:
                 obj.data.vertices[i].co = inverse @ Vector(points[i])
             obj.data.update()
+        elif op == "cut_loft":
+            return {"affected": [name], "measurement": cut_loft(obj, p, base)}
         elif op in {"join", "boolean"}:
             source = object_by_id(p["source"])
             if source == obj:

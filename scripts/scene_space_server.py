@@ -1,6 +1,7 @@
 """Local-only spatial inspection HTTP API and offline interactive wireframe viewer."""
 import argparse
 import json
+import sqlite3
 import sys
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -38,6 +39,7 @@ def workspace_state(world, run_directory):
             if row["revision"]:
                 revisions.setdefault(row["revision"], row.get("action", "execute"))
         report = {"status": report["status"], "reason": report.get("reason", report.get("error")),
+                  "unfinished": report.get("unfinished"),
                   "phase": report.get("phase"),
                   "revisions": [{"revision": key, "action": action}
                                 for key, action in revisions.items()]}
@@ -60,9 +62,10 @@ def handler(world, run_directory=None, runs=None, *, page_mib=0, stack=None, har
         if runs and runs.active and runs.active != active_directory:
             database = runs.active / "scene-space.sqlite3"
             if database.is_file():
+                replacement = SceneWorld(database, max_page_bytes=page_mib * 1024**2)
                 if active_world:
                     active_world.close()
-                active_world = SceneWorld(database, max_page_bytes=page_mib * 1024**2)
+                active_world = replacement
                 active_directory = runs.active
         return (active_world, active_directory) if active_world else (world, run_directory)
 
@@ -124,6 +127,8 @@ def handler(world, run_directory=None, runs=None, *, page_mib=0, stack=None, har
                     self.send({"error": "Not found"}, 404)
             except (ValueError, KeyError, IndexError) as exc:
                 self.send({"error": str(exc)}, 400)
+            except sqlite3.Error as exc:
+                self.send({"error": f"Scene database unavailable: {exc}"}, 503)
 
         def do_POST(self):
             try:
@@ -147,6 +152,8 @@ def handler(world, run_directory=None, runs=None, *, page_mib=0, stack=None, har
                     self.send(runs.start(request, directory), 202)
                 else:
                     self.send(SpatialTools(current_world).call(request["name"], request.get("args", {})))
+            except sqlite3.Error as exc:
+                self.send({"error": f"Scene database unavailable: {exc}"}, 503)
             except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
                 self.send({"error": str(exc)}, 400)
 
@@ -159,6 +166,8 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--page-mib", type=int, default=32)
     parser.add_argument("--runs", type=Path, help="Directory for workspace construction jobs")
+    parser.add_argument("--turns", type=int, choices=range(1, 101), default=40, metavar="1..100")
+    parser.add_argument("--worker-calls", type=int, choices=range(1, 101), default=40, metavar="1..100")
     parser.add_argument("--blender", default="blender")
     parser.add_argument("--server-exe", type=Path)
     parser.add_argument("--server-model")

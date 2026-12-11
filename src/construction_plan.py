@@ -4,14 +4,15 @@ import json
 from copy import deepcopy
 
 from src.blueprint_compiler import check_inputs, compile_build
-
 from src.spatial_registry import (
-    DECISION_SCHEMA,
     CREATE_OPS,
+    DECISION_SCHEMA,
+    DEFAULT_SPAN_TOLERANCE,
     ID,
-    array,
     MODEL_OPS,
+    SPAN,
     MeshFormatError,
+    array,
     enum,
     integer,
     number,
@@ -33,6 +34,7 @@ TASK = record({
     "material": array(ID, 0, 12),
     "alignment": array(record({"object": ID, "axis": integer(0, 2),
                                 "min_ratio": number(.000001, 1000)}), 0, 12),
+    "span": array(SPAN, 0, 12),
     "attachment": array(record({
         "object": ID, "to": ID, "path": array(array(number(), 3, 3), 2, 32),
         "at": number(0, 1), "anchor": array(number(), 3, 3),
@@ -113,6 +115,20 @@ def schedule_relationships(tasks):
     surface_rules = []
     for task in tasks:
         name = task["id"]
+        for rule in task.get("span", []):
+            rule.setdefault("tolerance", DEFAULT_SPAN_TOLERANCE)
+            child = resolve_endpoint(rule["object"], name)
+            if child not in task["objects"]:
+                raise ValueError(f"{name}: span must move a declared task object")
+            rule["object"] = child
+            for key in ("start", "end"):
+                parent = resolve_endpoint(rule[key], name)
+                endpoints(child, parent, "span", name)
+                rule[key] = parent
+                if owner[parent] != name:
+                    dependencies[name].add(owner[parent])
+            if rule["start"] == rule["end"]:
+                raise ValueError(f"{name}: span requires two different parents")
         for relation in task.pop("contact", []):
             a,b = (resolve_endpoint(v,name) for v in relation["objects"])
             endpoints(a,b,"contact",name)
@@ -152,6 +168,7 @@ def schedule_relationships(tasks):
                 dependencies[target].add(owner[parent])
             surface_rules.append((target,rule))
     attached = [r["object"] for task in tasks for r in task.get("attachment", [])]
+    attached += [r["object"] for task in tasks for r in task.get("span", [])]
     attached += [r["child"] for _,r in surface_rules]
     if set(attached) & {r["upper"] for _, r in supports}:
         raise ValueError("Choose structural attachment or resting support, never both for one object")
@@ -163,6 +180,9 @@ def schedule_relationships(tasks):
         for step in task.get("build", []):
             p = step["params"]
             reads = [p.get("source"),p.get("surface"),p.get("target")]
+            if isinstance(p.get("span"), list):
+                reads.extend(rule.get(key) for rule in p["span"] if isinstance(rule, dict)
+                             for key in ("start", "end"))
             nodes = p.get("nodes", [])
             if isinstance(nodes,list):
                 reads.extend(node.get("source") for node in nodes
@@ -200,10 +220,48 @@ def schedule_relationships(tasks):
     for target,rule in surface_rules:
         by_id[target].setdefault("surface_attachment", []).append(rule)
     for task in ordered:
+        moving = {}
+        for child, parents in placement_dependencies(task):
+            if child in moving:
+                raise ValueError(f"{child}: choose only one automatic placement")
+            moving[child] = set(parents)
+        while moving:
+            ready = [child for child, parents in moving.items() if parents.isdisjoint(moving)]
+            if not ready:
+                raise ValueError(f"{task['id']}: cyclic placement rules for {sorted(moving)}")
+            for child in ready:
+                del moving[child]
         if (len(task.get("contact", [])) > 8 or len(task.get("support", [])) > 12
                 or len(task.get("surface_attachment", [])) > 12):
             raise ValueError(f"{task['id']}: too many compiled relationships for one milestone")
     return ordered,moves
+
+
+def placement_dependencies(task):
+    for rule in task.get("span", []):
+        yield rule["object"], (rule["start"], rule["end"])
+    for kind, child, parent in (("attachment", "object", "to"),
+                                ("surface_attachment", "child", "parent"),
+                                ("support", "upper", "lower")):
+        for rule in task.get(kind, []):
+            yield rule[child], (rule[parent],)
+
+
+def required_contacts(task):
+    """Keep the worker and milestone checks on the same contact tolerances."""
+    yield from task.get("contact", [])
+    for rule in task.get("span", []):
+        for key in ("start", "end"):
+            yield {"objects": [rule["object"], rule[key]], "tolerance": rule["tolerance"]}
+
+
+def checkpoint_contacts(task):
+    yield from required_contacts(task)
+    for kind, child, parent in (("attachment", "object", "to"),
+                                ("surface_attachment", "child", "parent"),
+                                ("support", "upper", "lower")):
+        for rule in task.get(kind, []):
+            yield {"objects": [rule[child], rule[parent]], "tolerance": rule["tolerance"]}
 
 
 class ConstructionPlan:
@@ -336,6 +394,11 @@ class ConstructionPlan:
         if self.active:
             self.blueprint_errors.pop(self.active["id"],None)
             self.explicit_blueprints.discard(self.active["id"])
+            for step in proposal["operations"]:
+                for rule in step["params"].get("span", []):
+                    spans = self.active.setdefault("span", [])
+                    if rule not in spans:
+                        spans.append(deepcopy(rule))
         self.procedural_history.append({"revision": revision,
             "task": self.active["id"] if self.active else None,
             "operations": deepcopy(proposal["operations"])})
@@ -419,6 +482,18 @@ class ConstructionPlan:
         creates = [s["params"]["id"] for s in proposal["operations"] if s["op"] in CREATES]
         if set(creates) - set(self.missing_objects(scene)) or len(creates) != len(set(creates)):
             raise ValueError("Create only missing declared objects, once each")
+        available = set(scene) | set(creates)
+        for step in proposal["operations"]:
+            for rule in step["params"].get("span", []):
+                if not {rule["start"], rule["end"]} <= available:
+                    raise ValueError("Create both span parents before or together with the child")
+                if (rule not in self.active.get("span", []) and any(
+                        name == rule["object"] for name, _ in placement_dependencies(self.active))):
+                    raise ValueError(f"{rule['object']}: already has a placement rule in the plan")
+        for child, parents in placement_dependencies(self.active):
+            missing = set(parents) - available
+            if child in creates and missing:
+                raise ValueError(f"Build {sorted(missing)} before or together with {child}")
 
     def reopen_support_prerequisite(self, diagnostic, revision):
         """Reopen only a proven missing seat, not arbitrary user-authored geometry."""
@@ -555,15 +630,16 @@ class ConstructionPlan:
             result = world.verified_contact(ids[upper], ids[lower], tolerance=tol)
             if result["status"] != "surface_contact":
                 failures.append(f"{upper} / {lower}: support contact unconfirmed ({result['status']})")
-        if not failures and task.get("contact"):
-            for relation in task["contact"]:
+        if not failures:
+            for relation in required_contacts(task):
                 a, b = relation["objects"]
                 if a not in ids or b not in ids:
                     failures.append(f"{a} / {b}: missing object")
                     continue
                 result = world.verified_contact(ids[a], ids[b], tolerance=relation["tolerance"])
                 if result["status"] != "surface_contact":
-                    failures.append(f"{a} / {b}: contact unconfirmed ({result['status']})")
+                    failures.append(f"{a} / {b}: contact unconfirmed ({result['status']}); "
+                                    f"gap={result.get('surface_gap')}, tolerance={relation['tolerance']}")
         return failures
 
     def verify(self, proposal, revision, scene, world):
@@ -574,6 +650,10 @@ class ConstructionPlan:
         if revision <= self.repair_revisions.get(task["id"], -1):
             return {"status": "rejected", "task": task["id"],
                     "failures": ["The review reopened this task. An accepted edit is required."]}
+        if task["strategy"] == "edit" and task["objects"] and not any(
+                entry["task"] == task["id"] for entry in self.procedural_history):
+            return {"status": "rejected", "task": task["id"],
+                    "failures": ["Apply the requested edit before verifying existing geometry."]}
         missing = sorted(set(task["objects"]) - set(scene))
         if self.allow_partial and missing:
             self.pending_blueprints[task["id"]] = missing
@@ -615,9 +695,7 @@ class ConstructionPlan:
         while True:
             extra = {task["id"] for task in self.tasks if task["id"] not in affected and (
                 set(task.get("after", [])) & affected
-                or any(r["to"] in changed for r in task.get("attachment", []))
-                or any(r["parent"] in changed for r in task.get("surface_attachment", []))
-                or any(r["lower"] in changed for r in task.get("support", []))
+                or any(changed.intersection(parents) for _, parents in placement_dependencies(task))
             )}
             if not extra:
                 break

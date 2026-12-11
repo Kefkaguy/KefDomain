@@ -107,10 +107,10 @@ function telemetry(state) {
 }
 
 async function get(path, payload) {
-  const response = await fetch(path, payload && {
+  const response = await fetch(path, payload ? {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
-  });
+  } : { signal: AbortSignal.timeout(15000) });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error);
   return result;
@@ -147,9 +147,10 @@ function draw() {
   const project = point => {
     const [x, y, z] = point.map((v, i) => v - center[i]);
     const depth = x * sy + y * cy;
+    // View from -Y and above. WebGL and the fallback both treat lower Z as nearer.
     return [width / 2 + (x * cy - y * sy) * scale,
-            height / 2 - (z * cp - depth * sp) * scale,
-            z * sp + depth * cp];
+            height / 2 - (z * cp + depth * sp) * scale,
+            depth * cp - z * sp];
   };
   const triangles = [];
   for (const mesh of visible) {
@@ -207,8 +208,10 @@ let refreshing = false;
 async function refresh() {
   if (refreshing) return;
   refreshing = true;
+  let connected = false;
   try {
     const state = await get("/api/workspace");
+    connected = true;
     const { report, plan } = state;
     telemetry(state);
     byId("empty-scene").hidden = state.objects.length > 0;
@@ -224,14 +227,20 @@ async function refresh() {
       ...options.map(id => new Option(`Revision ${id}`, String(id))));
     if (options.some(id => String(id) === previousSource)) source.value = previousSource;
     byId("status").textContent = `${state.objects.length} meshes`;
-    byId("progress").textContent = state.job_error || (report
-      ? `${report.status.replaceAll("_", " ")} · revision ${state.accepted_revision ?? 0} · ${(state.geometry_state || "intermediate_unverified").replaceAll("_", " ")}${report.reason ? ` · ${report.reason}` : ""}`
-      : state.running ? "Starting local construction…" : "Waiting for a construction run.");
+    const stopped = !!plan?.active && (state.job_error || (report && report.status !== "running"));
+    const outcome = stopped ? `Stopped at ${plan.active}` : (state.geometry_state || "intermediate_unverified").replaceAll("_", " ");
+    const verified = report?.status === "agent_finish_unverified" && state.geometry_state === "milestones_verified";
+    byId("progress").textContent = verified
+      ? `Revision ${state.accepted_revision} · All geometry milestones verified · Visual review skipped`
+      : state.job_error || (report
+        ? [report.status.replaceAll("_", " "), `revision ${state.accepted_revision ?? 0}`, outcome,
+           report.reason, report.unfinished?.last_failure].filter(Boolean).join(" · ")
+        : state.running ? "Starting local construction…" : "Waiting for a construction run.");
     list("tasks", (plan?.tasks || []).map(task =>
-      `${Object.hasOwn(plan.completed, task.id) ? "Verified" : plan.active === task.id ? "Active" : "Pending"} · ${task.goal}${plan.pending_blueprints?.[task.id]?.length ? ` · awaiting blueprint for ${plan.pending_blueprints[task.id].join(", ")}` : ""}`));
+      `${Object.hasOwn(plan.completed, task.id) ? "Verified" : plan.active === task.id ? (stopped ? "Unfinished" : "Active") : "Pending"} · ${task.goal}${plan.pending_blueprints?.[task.id]?.length ? ` · awaiting blueprint for ${plan.pending_blueprints[task.id].join(", ")}` : ""}`));
     [...byId("tasks").children].forEach((item, index) => {
       const task = plan.tasks[index];
-      item.dataset.state = Object.hasOwn(plan.completed, task.id) ? "verified" : plan.active === task.id ? "active" : "pending";
+      item.dataset.state = Object.hasOwn(plan.completed, task.id) ? "verified" : !stopped && plan.active === task.id ? "active" : "pending";
     });
     list("history", (report?.revisions || []).map(row => `Revision ${row.revision} · ${row.action || "execute"}`));
     const token = `${state.run_id}:${state.revision}`;
@@ -249,16 +258,24 @@ async function refresh() {
     if (state.objects.some(item => item.id === old)) selection.value = old;
     meshes = next;
     overlay = null;
-    revision = token;
     draw();
+    revision = token;
   } catch (error) {
-    byId("status").textContent = "Connection lost · retrying…";
+    if (connected) {
+      byId("status").textContent = `Preview update failed · ${error.message} · retrying…`;
+      return;
+    }
+    byId("start").disabled = true;
+    byId("status").textContent = error instanceof TypeError || error.name === "TimeoutError"
+      ? "Workspace offline · retrying…"
+      : `Workspace error · ${error.message} · retrying…`;
     for (const id of ["ram", "vram"]) {
       byId(id).textContent = "Reading unavailable";
       byId(`${id}-meter`).value = 0;
     }
-    byId("eta").textContent = "Waiting for connection…";
-    throw error;
+    if (!lastRunState?.status || lastRunState.status === "running") {
+      byId("eta").textContent = "Waiting for connection…";
+    }
   } finally {
     refreshing = false;
   }

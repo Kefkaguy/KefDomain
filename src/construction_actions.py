@@ -4,7 +4,21 @@ import json
 from copy import deepcopy
 
 from src.scene_plan import unique_keys
-from src.spatial_registry import decision
+from src.spatial_registry import DECISION_SCHEMA, decision
+
+
+def recovery_decision_schema():
+    """The local model can stop or act after repeating a measurement."""
+    schema = deepcopy(DECISION_SCHEMA)
+    schema["properties"]["action"]["enum"] = ["execute", "block"]
+    return schema
+
+
+def measurement_key(name, parameters, feedback):
+    """Rays reaching the same surface point provide the same placement evidence."""
+    if name == "surface_query" and isinstance(feedback, dict) and feedback.get("hit"):
+        return (name, parameters["target"], tuple(round(x, 9) for x in feedback["point"]))
+    return name, json.dumps(parameters, sort_keys=True)
 
 
 def parse_action(raw):
@@ -31,6 +45,9 @@ class ObjectNames:
             for key in ("target", "surface", "source"):
                 if key in params:
                     params[key] = self.resolve(params[key])
+            for rule in params.get("span", []):
+                for key in ("start", "end"):
+                    rule[key] = self.resolve(rule[key])
             for node in params.get("nodes", []):
                 if node["kind"] == "mesh":
                     node["source"] = self.resolve(node["source"])

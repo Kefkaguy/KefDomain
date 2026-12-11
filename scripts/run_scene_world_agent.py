@@ -13,12 +13,18 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.construction_actions import ObjectNames, parse_action, summarize_batch
 from src.blueprint_compiler import RepairBudget, batch_fingerprint, preflight
-from src.construction_plan import MODEL_BLUEPRINT_PLAN, ConstructionPlan
-from src.procedural_mesh import InvalidFace
+from src.construction_actions import (
+    ObjectNames,
+    measurement_key,
+    parse_action,
+    recovery_decision_schema,
+    summarize_batch,
+)
+from src.construction_plan import MODEL_BLUEPRINT_PLAN, ConstructionPlan, checkpoint_contacts
 from src.construction_resources import ResourceMonitor
 from src.construction_review import parse_review, render_review, review_prompt
+from src.procedural_mesh import InvalidFace
 from src.reference_space import ReferenceSpace
 from src.scene_tools import SpatialTools
 from src.scene_world import SceneWorld
@@ -155,6 +161,10 @@ def run(args):
     automatic_accepted = set()
     model_turns = 0
     planning_failures = 0
+    stalled_edits = 0
+    last_failure = None
+    recent_measurements = set()
+    repeated_measurement = False
     last_rejected_plan = None
     max_tokens = getattr(args, "max_response_tokens", 2000)
     if not 256 <= max_tokens <= 8192:
@@ -224,24 +234,33 @@ def run(args):
             with runtime:
                 # Automatic blueprint batches and final review do not consume a model turn.
                 # Each accepted or rejected blueprint consumes the bounded worker/turn budget.
-                for turn in range(args.turns + args.worker_calls + 4):
+                checked_assemblies = set()
+                for turn in range(args.turns + args.worker_calls + 16 + 4):
                     turn_started = monotonic()
                     report["phase"] = "planning" if plan is None and not direct else "building"
                     report["elapsed_seconds"] = args.seconds - tx.time_left()
                     write_json(output / "v2-report.json", report)
                     auto_finish = plan is not None and plan.active is None
                     auto_build = plan.automatic_proposal(tx.revision, consumed_blueprints) if plan else None
+                    auto_check = (plan and plan.active and not plan.active["objects"]
+                                  and (plan.active["id"], tx.revision) not in checked_assemblies)
                     if plan and plan.active:
                         repair_budget.seed_deferred(tx.revision,plan.active["id"],
                                                     plan.blueprint_errors.get(plan.active["id"]))
-                    if model_turns >= args.turns and not auto_finish and auto_build is None:
-                        report["status"] = "turn_limit_reached"
+                    if model_turns >= args.turns and not auto_finish and not auto_check and auto_build is None:
+                        report.update(status="turn_limit_reached",
+                                      reason=f"Used all {args.turns} model turns.")
                         break
                     if monitor and minimum_ram and monitor.below_minimum():
                         report["status"] = "memory_budget_exhausted"
                         break
                     if tx.time_left() <= 0:
-                        report["status"] = "budget_exhausted"
+                        report.update(status="budget_exhausted", reason="Construction time limit reached.")
+                        break
+                    if (plan and plan.active and not auto_check
+                            and not tx.budget()["worker_calls_remaining"]):
+                        report.update(status="worker_limit_reached",
+                                      reason=f"Used all {args.worker_calls} Blender calls including initialization.")
                         break
                     objects = world.objects()
                     names = ObjectNames(objects)
@@ -285,6 +304,27 @@ def run(args):
                               f"Previous feedback: {bounded(compact_feedback(feedback), 3000)}\n"
                               f"Recent action results: {bounded(list(history), 2400)}\n")
                     if not direct:
+                        prompt += (
+                            "Declare measured joints for every connected part. 'after' only sets order. "
+                            "For braces, struts or posts between two surfaces use a box or cylinder and "
+                            "span:[{object:'Brace',start:'Body',end:'Deck',start_at:[1,0.5,0.8],"
+                            "end_at:[0.95,0.5,0],tolerance:0.005}]. Use normalized world bounds seeds "
+                            "near the intended faces. Put span on the plan task, or under create.params "
+                            "as a single-item array for that new object if the task omitted it. "
+                            "For exterior braces use the same side for both seeds, starting lower and "
+                            "ending farther out. To mirror a pair replace x with 1-x and y with 1-y "
+                            "at BOTH ends, keeping z unchanged. Prefer one batch for symmetric parts. "
+                            "Both parents must exist first. The host fits local Z "
+                            "between nearest surface hits and preserves explicit XY thickness "
+                            "(default 10% of span length). Do not combine "
+                            "span with alignment, support or another placement on that part. "
+                            "For openings use an edit task whose objects list contains the existing wall. "
+                            "Use cut_loft with target, XY profile, sections and transform to subtract each "
+                            "opening. Rotate X by 1.5707963 for a vertical profile cutting along -Y. "
+                            "Place the cutter near the wall with surface_snap=true to center its depth "
+                            "on the nearest hit along its local Z axis, including on tapered walls. "
+                            "Do not create visible cutters or list temporary tools as scene objects.\n"
+                        )
                         if plan is None:
                             prompt += (
                                 "First return a construction plan with action='plan', revision and tasks. "
@@ -299,9 +339,14 @@ def run(args):
                                 "All meshes default to solid geometry contracts. For an intentional sheet, "
                                 "declare geometry:[{object:'Name',kind:'surface'}]. Solids require a single "
                                 "closed outward manifold component certified before saving. "
+                                "Declare separate IDs for repeated pieces. For example, an octagonal "
+                                "railing needs one task listing Post1 through Post8 individually and "
+                                "another listing Rail1 through Rail8 individually. A cylinder creates "
+                                "one solid post or disk. Its segments parameter controls polygon sides. "
+                                "Each task can declare up to 12 objects across multiple batches. "
                                 "Use arrays of names for closed and material. Empty objects are allowed "
                                 "only for an assembly check with dependencies or measured contact. "
-                                "Include build:[{op,params},...] of 1..4 complete mathematical operations for every task creating geometry. "
+                                "An executable build is an array of 1..4 {op,params} operations. "
                                 "The host executes valid batches without asking again. Use create, create_loft, create_sweep or create_raw_mesh with rgba to combine creation and coloring. "
                                 "Prefer profile/sections or path/radii instead of raw face indices. "
                                 "For support, optional uv:[u,v] in 0..1 sets relative XY on the lower object footprint; "
@@ -330,13 +375,24 @@ def run(args):
                                 prompt += ("Previous rejected plan (correct the named error, retain valid tasks): "
                                            + bounded(last_rejected_plan, 9000) + "\n")
                         else:
+                            if plan.active:
+                                active = {k:v for k,v in plan.active.items() if k != "build"}
+                                prompt += (f"Active task: {bounded(active)}\n"
+                                           f"Model turns including this one: {args.turns - model_turns}. "
+                                           f"Worker calls left: {tx.budget()['worker_calls_remaining']}. "
+                                           "Group up to four independent operations per response. "
+                                           "If a batch was rejected, resubmit all its needed parts.\n")
                             prompt += (
                                 f"Construction plan: {bounded(plan.model_snapshot(), 9500)}\n"
                                 "Work on the active task and change only the names in active_objects. "
                                 "A successful geometry edit automatically checks the active task. "
                                 "Use {action:'verify',revision,task:'task ID'} to check it without editing. "
                                 "Use the latest active task. The host automatically starts review after all tasks. "
-                                "Submit the next construction batch as action=execute, revision, reason, operations. "
+                                'Submit geometry as {"action":"execute","revision":'
+                                f'{tx.revision},'
+                                '"reason":"...","operations":[{"op":"create","params":{...}}]}. '
+                                "The host applies the active task's placement and contact rules automatically. "
+                                "Never emit support, contact, span or alignment as operations. "
                                 "A valid scoped execute is compiled as a blueprint automatically. action=blueprint is also accepted. Never recreate an existing object. Each batch is at most FOUR operations. "
                                 f"Missing objects for active task: {json.dumps(plan.missing_objects(scene))}. "
                                 "If this list is nonempty, create up to four missing objects only; use current geometry to determine placement. "
@@ -362,12 +418,22 @@ def run(args):
                     proposal = None
                     submitted_blueprint = False
                     task_before = plan.active["id"] if plan and plan.active else None
+                    needs_action = task_before and repeated_measurement
+                    if needs_action:
+                        prompt += (
+                            "The same measurement was already returned for this task and revision. "
+                            "Use the measured coordinates now. Return execute with operations or "
+                            "block with a specific reason. Do not query the same surface again.\n"
+                        )
                     fingerprint = None
                     try:
                         try:
                             if auto_finish:
                                 raw = json.dumps({"action": "finish", "revision": before,
                                                   "reason": "All planned milestones verified; automatic review"})
+                            elif auto_check:
+                                checked_assemblies.add((task_before, before))
+                                raw = json.dumps({"action": "verify", "revision": before, "task": task_before})
                             elif auto_build is not None:
                                 automatic_attempted.add(plan.active["id"])
                                 consumed_blueprints.add(plan.active["id"])
@@ -376,11 +442,17 @@ def run(args):
                                 model_turns += 1
                                 model_start = monotonic()
                                 try:
+                                    schema = None
+                                    if command and not direct:
+                                        if plan is None:
+                                            schema = MODEL_BLUEPRINT_PLAN
+                                        elif needs_action:
+                                            schema = recovery_decision_schema()
                                     raw = request_model(
                                         args.endpoint, args.model, prompt, images, timeout=tx.time_left(),
                                         api_key=os.getenv("KEFDOMAIN_API_KEY"),
                                         max_tokens=max(max_tokens,4096) if not direct and plan is None else max_tokens,
-                                        **({"schema": MODEL_BLUEPRINT_PLAN} if command and not direct and not plan else {}),
+                                        **({"schema": schema} if schema else {}),
                                     )
                                 finally:
                                     report["timings"]["model_seconds"].append(round(monotonic() - model_start, 3))
@@ -391,6 +463,11 @@ def run(args):
                         (output / f"turn-{turn+1:03d}.json").write_text(raw, encoding="utf-8")
                         item = parse_action(raw)
                         action = item["action"]
+                        if needs_action and action in {"query", "remember"}:
+                            raise ValueError("Repeated measurement. Execute the next batch or block.")
+                        if action in {"execute", "blueprint", "block"}:
+                            repeated_measurement = False
+                            recent_measurements.clear()
                         if task_before and action in {"execute","blueprint"}:
                             repair_budget.guard(before,task_before,item)
                         if action == "blueprint" and plan:
@@ -418,6 +495,10 @@ def run(args):
                             name, parameters = item["name"], item.get("args", {})
                             feedback = (evidence.points(**parameters) if name == "reference_points" and evidence
                                         else tools.call(name, names.arguments(parameters)))
+                            if task_before:
+                                key = measurement_key(name, parameters, feedback)
+                                repeated_measurement = key in recent_measurements
+                                recent_measurements.add(key)
                         elif action == "remember":
                             if set(item) != {"action", "revision", "args"} or type(item["revision"]) is not int or item["revision"] != tx.revision:
                                 raise ValueError("Stale or invalid semantic action")
@@ -491,6 +572,8 @@ def run(args):
                                     raise ValueError("Same batch already rejected at this revision: " +
                                                      rejections[fingerprint])
                                 tx.support_rules = list(plan.active.get("support", [])) if plan and plan.active else []
+                                tx.span_rules = list(plan.active.get("span", [])) if plan and plan.active else []
+                                tx.contact_rules = list(checkpoint_contacts(plan.active)) if plan and plan.active else []
                                 tx.attachment_rules = list(plan.active.get("attachment", [])) if plan and plan.active else []
                                 tx.surface_attachment_rules = list(plan.active.get("surface_attachment", [])) if plan and plan.active else []
                                 tx.alignment_rules = list(plan.active.get("alignment", [])) if plan and plan.active else []
@@ -534,7 +617,21 @@ def run(args):
                             feedback["task_check"] = verification
                             feedback["active_task"] = plan.active["id"] if plan.active else None
                             feedback["missing_objects"] = plan.missing_objects(current_scene)
+                            if verification["status"] == "rejected":
+                                stalled_edits += 1
+                                last_failure = " ".join(verification["failures"])[:700]
+                            else:
+                                stalled_edits = 0
+                                last_failure = None
+                    if isinstance(feedback, dict) and feedback.get("status") == "verified":
+                        stalled_edits = 0
+                        last_failure = None
+                        repeated_measurement = False
+                        recent_measurements.clear()
                     if task_before and isinstance(feedback,dict) and feedback.get("status") == "rejected" and tx.revision == before:
+                        if feedback.get("failures") and not feedback.get("detail"):
+                            feedback["detail"] = " ".join(feedback["failures"])[:700]
+                        last_failure = feedback.get("detail", "Rejected action")
                         repair_budget.record(before,task_before,item,feedback)
                         feedback["recovery"] = repair_budget.context(before,task_before)
                         diagnostic = feedback.get("support_diagnostic", {})
@@ -564,11 +661,15 @@ def run(args):
                     report["attempts"].append({"turn": turn, "action": action, "revision": tx.revision,
                                                "feedback_file": detail_path.name,
                                                "duration_seconds": monotonic() - turn_started,
-                                               "source": "host" if auto_finish or auto_build is not None else "model",
+                                               "source": "host" if auto_finish or auto_check or auto_build is not None else "model",
                                                "feedback": bounded(feedback)})
                     write_json(output / "v2-report.json", report)
                     if transport_failures >= 3:
                         report.update(status="model_unavailable", reason=feedback["detail"])
+                        break
+                    if stalled_edits >= 6:
+                        report.update(status="construction_blocked",
+                                      reason="Six saved edits failed milestone verification.")
                         break
                     if (task_before and tx.revision == before
                             and not (isinstance(feedback, dict) and feedback.get("prerequisite_repair"))
@@ -594,6 +695,9 @@ def run(args):
         report["phase"] = "finished"
         report["timings"]["workers"] = tx.timings
         report["model_turns"] = model_turns
+        if plan and plan.active:
+            report["unfinished"] = {"task": plan.active["id"], "last_failure": last_failure,
+                                    "remaining_tasks": len(plan.tasks) - len(plan.completed)}
         report["planning_failures"] = planning_failures
         report["automatic_blueprint_tasks"] = sorted(automatic_attempted)
         report["automatic_blueprint_accepted"] = sorted(automatic_accepted)
