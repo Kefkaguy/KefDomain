@@ -110,7 +110,8 @@ def run(args):
     from collections import deque
 
     from src.model_runtime import construction_server_command, owned_server, require_free_port
-    from src.spatial_registry import prompt_catalog
+    from src.spatial_registry import MeshFormatError, prompt_catalog
+    from src.construction_recovery import RepairGuard, fingerprint
     from src.spatial_transaction import Transactions, write_json
 
     if not 1 <= args.turns <= 100 or args.seconds <= 0 or args.worker_calls < 1 or args.worker_seconds <= 0:
@@ -143,6 +144,10 @@ def run(args):
     references = []
     history = deque(maxlen=5)
     rejections = {}
+    repair_guard = RepairGuard()
+    recovery_events = []
+    host_attempted = set()
+    inline_blueprints = []
     reviews = []
     automatic_attempted = set()
     automatic_accepted = set()
@@ -236,6 +241,7 @@ def run(args):
                     objects = world.objects()
                     names = ObjectNames(objects)
                     scene = tx.accepted["result"]["scene"]["objects"]
+                    repair_guard.reset((plan.active["id"], tx.revision) if plan and plan.active else None)
                     summaries = [{"id": name, "bounds": row["evaluated"]["bounds"],
                                   "triangles": row["evaluated"]["triangles"],
                                   "closed": row["evaluated"]["closed_oriented"],
@@ -320,10 +326,13 @@ def run(args):
                                 "A successful geometry edit automatically checks the active task. "
                                 "Use {action:'verify',revision,task:'task ID'} to check it without editing. "
                                 "Use the latest active task. The host automatically starts review after all tasks. "
-                                "Use {action:'blueprint',revision,task:'active ID',build:[{op,params},...]} "
-                                "to replace a failed blueprint or supply the next batch. Never recreate an existing object. Each batch is at most FOUR operations. "
+                                "Use execute directly for construction or repair, or action:blueprint with task and build. "
+                                "Both execute immediately under identical validation and certification gates. Never recreate existing objects. At most FOUR operations. "
                                 f"Missing objects for active task: {json.dumps(plan.missing_objects(scene))}. "
-                                "If this list is nonempty, return a blueprint that creates up to four of those missing objects only; use current geometry to determine placement. "
+                                "If this list is nonempty, create up to four of those missing objects only; use current geometry to determine placement. "
+                                f"Deferred blueprint error: {bounded(plan.blueprint_errors.get(plan.active['id'],{}) if plan.active else {},2000)}\n"
+                                f"Repair guidance: {bounded(repair_guard.guidance(),3000)}\n"
+                                "If a geometry family is listed in avoid, switch to a different construction method for that object. Preserve the intended dimensions and shape. "
                                 "Use recalculate_normals to fix only face orientation. repair_mesh can remove "
                                 "unused vertices and fill simple holes with fill_holes=true. Ambiguous "
                                 "nonmanifold topology needs replace_mesh under the existing name. "
@@ -339,7 +348,11 @@ def run(args):
                                    if summaries else "The scene is empty; all images are optional references.\n")
                     before = tx.revision
                     action = None
-                    fingerprint = None
+                    batch_token = None
+                    item = None
+                    proposed_batch = None
+                    blueprint_submission = False
+                    geometry_failure = False
                     try:
                         try:
                             if auto_finish:
@@ -347,6 +360,7 @@ def run(args):
                                                   "reason": "All planned milestones verified; automatic review"})
                             elif auto_build is not None:
                                 automatic_attempted.add(plan.active["id"])
+                                host_attempted.add(plan.active["id"])
                                 raw = json.dumps(auto_build)
                             else:
                                 model_turns += 1
@@ -367,6 +381,16 @@ def run(args):
                         (output / f"turn-{turn+1:03d}.json").write_text(raw, encoding="utf-8")
                         item = parse_action(raw)
                         action = item["action"]
+                        if action == "blueprint" and plan:
+                            proposed_batch = item
+                            repair_guard.check(item)
+                            plan.update_blueprint(item, before, scene)
+                            automatic_attempted.add(plan.active["id"])
+                            item = {"action":"execute", "revision":before,
+                                    "reason":"Validated active construction blueprint",
+                                    "operations":plan.active["build"]}
+                            blueprint_submission = True
+                            action = "execute"
                         if action == "plan" and not direct:
                             if plan is not None:
                                 raise ValueError("A construction plan already exists; follow the active task")
@@ -379,10 +403,6 @@ def run(args):
                             feedback = {"status": "planned", "task": plan.active["id"],
                                         "relationship_moves": plan.relationship_moves,
                                         "pending_blueprints": plan.pending_blueprints}
-                        elif action == "blueprint" and plan:
-                            plan.update_blueprint(item, before, scene)
-                            automatic_attempted.discard(plan.active["id"])
-                            feedback = {"status": "blueprint_updated", "task": plan.active["id"]}
                         elif action == "verify" and plan:
                             feedback = plan.verify(item, before, scene, world)
                         elif action == "query":
@@ -397,6 +417,9 @@ def run(args):
                                 raise ValueError("Model cannot assign semantic provenance")
                             feedback = tools.intelligence.remember(**names.arguments(parameters), source="model")
                         else:
+                            proposed_batch = item
+                            if action == "execute" and plan and plan.active:
+                                repair_guard.check(item)
                             proposal = names.proposal(item, before)
                             if action == "block":
                                 report["status"] = "agent_blocked"
@@ -456,30 +479,38 @@ def run(args):
                             else:
                                 if plan:
                                     plan.check_scope(proposal)
-                                    if any(step["op"] in {"create","mesh","duplicate","implicit_mesh"}
-                                           and step["params"]["id"] not in scene
-                                           for step in proposal.get("operations", [])) and auto_build is None:
-                                        raise ValueError("New geometry must execute through a blueprint. "
-                                            "Return action=blueprint, revision, task and build operations.")
-                                fingerprint = json.dumps({k: v for k, v in proposal.items() if k != "reason"},
-                                                         sort_keys=True)
-                                if fingerprint in rejections:
-                                    raise ValueError("Same batch already rejected at this revision: " +
-                                                     rejections[fingerprint])
+                                    creates = [s["params"]["id"] for s in proposal["operations"]
+                                               if s["op"] in {"create","mesh","duplicate","implicit_mesh"}]
+                                    if len(set(creates)) != len(creates) or set(creates).intersection(scene):
+                                        raise ValueError("Creation must use distinct missing declared identities")
+                                    # Direct execute is a validated incremental blueprint,
+                                    # not a way around the plan or geometry contracts.
+                                    if creates and auto_build is None:
+                                        plan.active["build"] = proposal["operations"]
+                                        plan.blueprint_errors.pop(plan.active["id"], None)
+                                        blueprint_submission = True
+                                        automatic_attempted.add(plan.active["id"])
+                                batch_token = fingerprint(proposal)
+                                if batch_token in rejections:
+                                    raise ValueError("Equivalent rejected batch: " + rejections[batch_token])
                                 tx.support_rules = list(plan.active.get("support", [])) if plan and plan.active else []
                                 tx.attachment_rules = list(plan.active.get("attachment", [])) if plan and plan.active else []
                                 tx.surface_attachment_rules = list(plan.active.get("surface_attachment", [])) if plan and plan.active else []
                                 tx.alignment_rules = list(plan.active.get("alignment", [])) if plan and plan.active else []
                                 feedback = summarize_batch(tx.execute(proposal, reference))
                                 if plan and tx.revision != before:
+                                    if blueprint_submission:
+                                        inline_blueprints.append({"task":plan.active["id"],"revision":tx.revision})
                                     if auto_build is not None and feedback["status"] == "accepted":
                                         automatic_accepted.add(plan.active["id"])
                                     plan.record_accepted(proposal, tx.revision)
                                 if feedback["status"] == "rejected":
-                                    rejections[fingerprint] = feedback.get("detail", "rejected")[:350]
+                                    rejections[batch_token] = feedback.get("detail", "rejected")[:350]
+                                    geometry_failure = feedback.get("code") in {"invalid_face","geometry_contract"}
                     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, OSError,
                             subprocess.SubprocessError) as exc:
                         feedback = {"status": "rejected", "detail": str(exc)}
+                        geometry_failure = isinstance(exc,MeshFormatError)
                     if tx.revision != before:
                         # Discard old revision caches, including tombstoned IDs, before external sync.
                         for old in objects:
@@ -499,6 +530,13 @@ def run(args):
                             feedback["task_check"] = verification
                             feedback["active_task"] = plan.active["id"] if plan.active else None
                             feedback["missing_objects"] = plan.missing_objects(current_scene)
+                    if plan and plan.active and tx.revision == before and feedback.get("status") == "rejected" and not transport_failures:
+                        repair_guard.reject(proposed_batch or item,feedback.get("detail",str(feedback.get("failures","rejected"))),
+                                            feedback.get("operation_index"),geometry_failure=geometry_failure)
+                        recovery_events.append({"task":plan.active["id"],"revision":before,
+                                                "guidance":repair_guard.guidance()})
+                        feedback["repair_guidance"] = {"failed_attempts":repair_guard.failures,
+                                                      "avoid":repair_guard.guidance()["avoid"]}
                     history.append({"action": action, "revision": tx.revision,
                                     "result": bounded(compact_feedback(feedback), 800)})
                     if plan:
@@ -517,6 +555,9 @@ def run(args):
                                                "source": "host" if auto_finish or auto_build is not None else "model",
                                                "feedback": bounded(feedback)})
                     write_json(output / "v2-report.json", report)
+                    if plan and plan.active and repair_guard.failures >= 6 and tx.revision == before:
+                        report.update(status="construction_repair_exhausted",reason=f"{plan.active['id']}: six rejected attempts without progress; "+feedback.get("detail","repair failed"))
+                        break
                     if transport_failures >= 3:
                         report.update(status="model_unavailable", reason=feedback["detail"])
                         break
@@ -540,7 +581,9 @@ def run(args):
         report["timings"]["workers"] = tx.timings
         report["model_turns"] = model_turns
         report["planning_failures"] = planning_failures
-        report["automatic_blueprint_tasks"] = sorted(automatic_attempted)
+        report["recovery_events"] = recovery_events
+        report["inline_blueprint_batches"] = inline_blueprints
+        report["automatic_blueprint_tasks"] = sorted(host_attempted)
         report["automatic_blueprint_accepted"] = sorted(automatic_accepted)
         report["geometry_state"] = ("milestones_verified" if plan and plan.active is None
                                     else "intermediate_unverified")
