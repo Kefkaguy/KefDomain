@@ -149,6 +149,12 @@ class Transactions:
         self.commit(result, 0)
 
     def execute(self, proposal, reference=None):
+        from src.spatial_registry import MESH_ALIASES, decision
+        if any(s["op"] in MESH_ALIASES for s in proposal.get("operations", [])):
+            try:
+                proposal = decision(json.dumps(proposal), self.revision)
+            except ValueError as exc:
+                return failure("invalid_face", str(exc))
         if proposal["revision"] != self.revision:
             return failure("stale_revision", f"Expected revision {self.revision}")
         if any(step["op"] in {"create", "mesh", "duplicate", "implicit_mesh"}

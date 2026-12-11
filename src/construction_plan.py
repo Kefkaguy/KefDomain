@@ -6,6 +6,8 @@ from copy import deepcopy
 from src.spatial_registry import (
     DECISION_SCHEMA,
     ID,
+    MeshFormatError,
+    canonical_operation,
     array,
     decision,
     enum,
@@ -205,6 +207,7 @@ class ConstructionPlan:
         self.tasks, self.relationship_moves = schedule_relationships(deepcopy(proposal["tasks"]))
         earlier, objects = set(), set()
         self.contracts = {}
+        self.blueprint_errors = {}
         for task in self.tasks:
             name = task["id"]
             parts = task["objects"]
@@ -246,15 +249,23 @@ class ConstructionPlan:
                 if rule["upper"] == rule["lower"] or {rule["upper"], rule["lower"]} - objects:
                     raise ValueError(f"{name}: support requires distinct known objects")
             if task.get("build"):
-                proposal = decision(json.dumps({"action":"execute", "revision":revision,
-                    "reason":"Validate planned spatial construction", "operations":task["build"]}), revision)
-                for step in proposal["operations"]:
-                    op, params = step["op"], step["params"]
+                for step in task["build"]:
+                    op, params = canonical_operation(step["op"]), step["params"]
                     if op == "surface_query":
                         continue
-                    target = params["id"] if op in CREATES else params["target"]
+                    target = params.get("id") if op in CREATES else params.get("target")
                     if target not in parts:
                         raise ValueError(f"{name}: blueprint may only edit its declared objects")
+                try:
+                    proposal = decision(json.dumps({"action":"execute", "revision":revision,
+                        "reason":"Validate planned spatial construction", "operations":task["build"]}), revision)
+                    task["build"] = proposal["operations"]
+                except MeshFormatError as exc:
+                    if not allow_partial:
+                        raise
+                    # A malformed mesh batch does not invalidate other tasks.
+                    self.blueprint_errors[name] = {"detail":str(exc),"build":deepcopy(task["build"])}
+                    task["build"] = []
             earlier.add(name)
         self.completed = {}
         self.repair_scopes = {}
@@ -278,7 +289,8 @@ class ConstructionPlan:
                 "active_objects": self.allowed(active) if active else [],
                 "relationship_moves": self.relationship_moves,
                 "procedural_history": self.procedural_history,
-                "pending_blueprints": self.pending_blueprints}
+                "pending_blueprints": self.pending_blueprints,
+                "blueprint_errors": self.blueprint_errors}
 
     def automatic_proposal(self, revision, attempted):
         task = self.active
@@ -292,6 +304,8 @@ class ConstructionPlan:
     def model_snapshot(self):
         state = self.snapshot()
         state.pop("procedural_history", None)
+        errors = state.pop("blueprint_errors", {})
+        state["blueprint_errors"] = {k:v["detail"] for k,v in errors.items()}
         state["tasks"] = [{k:v for k,v in task.items() if k != "build"}
                           for task in self.tasks]
         return state
@@ -334,7 +348,8 @@ class ConstructionPlan:
                 raise ValueError("Blueprint may create only missing declared objects, once each: " + ", ".join(sorted(missing)))
             if missing and not entries:
                 raise ValueError("Blueprint must create at least one missing object: " + ", ".join(sorted(missing)))
-        self.active["build"] = deepcopy(item["build"])
+        self.active["build"] = deepcopy(proposal["operations"])
+        self.blueprint_errors.pop(self.active["id"], None)
 
     def allowed(self, task):
         return self.repair_scopes.get(task["id"], task["objects"])

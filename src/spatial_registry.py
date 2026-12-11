@@ -170,6 +170,120 @@ OPERATIONS = {
         "Explicit hit or miss"),
 }
 
+# Public format-specific contracts compile into the existing worker operations.
+MESH_FORMATS = {
+    "raw": ("vertices", "faces"),
+    "loft": ("profile", "sections"),
+    "sweep": ("path", "radii"),
+}
+MESH_ALIASES = {}
+for family, fields in MESH_FORMATS.items():
+    for replace in (False, True):
+        name = ("replace_" if replace else "create_") + ("raw_mesh" if family == "raw" else family)
+        base = "replace_mesh" if replace else "mesh"
+        required = {"target" if replace else "id": ID, **{k: MESH_INPUT[k] for k in fields}}
+        optional = {} if replace else {**TRANSFORM, "rgba": COLOR}
+        if family == "sweep":
+            optional["sides"] = MESH_INPUT["sides"]
+        OPERATIONS[name] = Operation(
+            f"{'Replace' if replace else 'Create'} geometry using {family} only",
+            record(required, optional), OPERATIONS[base].preconditions,
+            OPERATIONS[base].effects, OPERATIONS[base].postconditions,
+            space=OPERATIONS[base].space, geometry=family)
+        MESH_ALIASES[name] = (base, family)
+
+
+class MeshFormatError(ValueError):
+    """Invalid mesh representation rather than a solid certificate failure."""
+
+
+def canonical_operation(op):
+    return MESH_ALIASES.get(op, (op, None))[0]
+
+
+def mesh_family(step):
+    op = step.get("op")
+    if op in MESH_ALIASES:
+        return MESH_ALIASES[op][1]
+    if op in {"mesh", "replace_mesh"}:
+        params = step.get("params", {})
+        if not isinstance(params, dict):
+            return None
+        complete = [family for family, fields in MESH_FORMATS.items()
+                    if all(k in params and params[k] not in (None, []) for k in fields)]
+        if len(complete) == 1:
+            return complete[0]
+        partial = [family for family, fields in MESH_FORMATS.items()
+                   if any(k in params and params[k] not in (None, []) for k in fields)]
+        return partial[0] if len(partial) == 1 else "ambiguous_mesh"
+    if op == "create":
+        return "primitive"
+    if op == "implicit_mesh":
+        return "implicit"
+    return None
+
+
+def normalize_mesh_step(step):
+    """Normalize unambiguous syntax without guessing geometry."""
+    from copy import deepcopy
+
+    op = step["op"]
+    if op not in MESH_ALIASES and op not in {"mesh", "replace_mesh"}:
+        return step
+    step = deepcopy(step)
+    p = step["params"]
+    for key in MESH_INPUT:
+        if key in p and p[key] in (None, []):
+            p.pop(key)
+    family = mesh_family(step)
+    if family not in MESH_FORMATS:
+        raise MeshFormatError("Choose one complete format: create_raw_mesh(vertices,faces), "
+                              "create_loft(profile,sections), or create_sweep(path,radii).")
+    fields = MESH_FORMATS[family]
+    if family == "loft":
+        profile = p.get("profile")
+        if isinstance(profile, list):
+            if all(isinstance(v, list) and len(v) == 3 and v[2] == 0 for v in profile):
+                profile = [v[:2] for v in profile]
+            if len(profile) > 3 and profile[0] == profile[-1]:
+                profile = profile[:-1]
+            p["profile"] = profile
+        for section in p.get("sections", []) if isinstance(p.get("sections"), list) else []:
+            if not isinstance(section, dict):
+                continue
+            scale = section.get("scale")
+            if type(scale) in (int, float):
+                section["scale"] = [scale, scale]
+            elif isinstance(scale, list) and len(scale) == 1:
+                section["scale"] = scale * 2
+            elif isinstance(scale, list) and len(scale) == 3 and scale[2] == 1:
+                section["scale"] = scale[:2]
+        if isinstance(profile, list) and p.get("sides") == len(profile):
+            p.pop("sides")
+    allowed = set(fields) | ({"sides"} if family == "sweep" else set())
+    extra = set(p).intersection(MESH_INPUT) - allowed
+    if extra or not set(fields) <= set(p):
+        raise MeshFormatError(f"{family} requires {fields}; incompatible fields={sorted(extra)}, "
+                              f"missing={sorted(set(fields)-set(p))}. Never combine mesh formats.")
+    step["op"] = ("replace_" if canonical_operation(op) == "replace_mesh" else "create_") + (
+        "raw_mesh" if family == "raw" else family)
+    return step
+
+
+def validate_mesh_step(step, index):
+    from src.procedural_mesh import mesh_payload
+
+    try:
+        normalized = normalize_mesh_step(step)
+        validate(normalized["params"], OPERATIONS[normalized["op"]].parameters,
+                 f"operations[{index}]")
+        mesh_payload(normalized["params"])
+    except (ValueError, TypeError, KeyError, IndexError) as exc:
+        raise MeshFormatError(f"operations[{index}] {step['op']}: {exc}") from exc
+    normalized["op"] = canonical_operation(normalized["op"])
+    return normalized
+
+
 OPTIMIZE = record({"operation_index": integer(0, MAX_BATCH - 1), "parameter": ID,
                    "low": number(), "high": number(), "samples": integer(2, 5),
                    "objectives": array(record({
@@ -221,6 +335,8 @@ def parameter_hint(schema):
 def prompt_catalog():
     rows = []
     for key, value in OPERATIONS.items():
+        if key in {"mesh", "replace_mesh"}:
+            continue
         required = value.parameters["required"]
         fields = ", ".join(
             f"{name}{'' if name in required else '?'}:{parameter_hint(schema)}"
@@ -237,12 +353,13 @@ def prompt_catalog():
         "All source mesh operands remain unchanged; output is resolution-limited triangulated geometry. "
         "\ncreate.segments controls sphere/cylinder/cone resolution (integer 3..64, default 16; sphere >=6); "
         "omit segments for box, plane and icosphere; icosphere uses fixed subdivisions=2. "
-        "For mesh and replace_mesh prefer profile:[[x,y],...] (simple perimeter, no repeated closing point), "
-        "sections:[{center:[x,y,z],scale:[sx,sy]},...] ordered by increasing local Z. "
-        "The engine builds side walls and caps automatically; do not include vertices/faces with profile/sections. "
-        "Alternatively mesh or replace_mesh accepts path:[[x,y,z],...] and radii:[r,...] (one positive radius per point), "
-        "optional sides:3..24. It sweeps a polygon along a 3D path. Choose only one representation. "
-        "create and mesh accept optional rgba:[r,g,b,a] to assign all faces during creation. "
+        "Use create_loft/replace_loft with profile:[[x,y],...] and sections:[{center:[x,y,z],scale:[sx,sy]},...]. "
+        "Scale is exactly TWO positive numbers; center is THREE. Example: "
+        '{"op":"create_loft","params":{"id":"Part","profile":[[-1,-1],[1,-1],[1,1],[-1,1]],'
+        '"sections":[{"center":[0,0,0],"scale":[1,1]},{"center":[0,0,3],"scale":[0.7,0.7]}]}}. '
+        "Use create_sweep/replace_sweep for path:[[x,y,z],...] and radii:[r,...], one positive radius per point, optional sides 3..24. "
+        "Use create_raw_mesh/replace_raw_mesh only for vertices and faces. Never include fields belonging to other formats. "
+        "Create operations accept rgba where listed to assign all faces during creation. "
         "Before scaling, a box has side 1, spheres have diameter 1, and cylinders and cones "
         "have diameter and height 1. Rotations are radians. "
         "deform noise is seeded wave displacement along direction (default +Z), not radial noise. "
@@ -302,6 +419,8 @@ def decision(raw, revision):
     if not value.get("operations"):
         raise ValueError("Execute requires operations")
     for index, step in enumerate(value["operations"]):
+        if step["op"] in MESH_ALIASES or step["op"] in {"mesh", "replace_mesh"}:
+            step = value["operations"][index] = validate_mesh_step(step, index)
         params = step["params"]
         validate(params, OPERATIONS[step["op"]].parameters, f"operations[{index}]")
         if step["op"] == "create" and "segments" in params:
