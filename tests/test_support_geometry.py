@@ -62,3 +62,52 @@ def test_prerequisite_reopens_and_invalidates_descendants():
     assert plan.completed == {}
     assert plan.allowed(plan.active) == ["Post"]
     assert plan.repair_revisions["post"] == 2
+
+
+def test_local_shelf_below_unrelated_high_geometry():
+    low_v, low_t = box(-2,-2,0,2,2,1)
+    high_v, high_t = box(1,1,1,2,2,5)
+    lower = (low_v+high_v, low_t+[tuple(i+len(low_v) for i in t) for t in high_t])
+    upper = box(-1,-1,3,0,0,4)
+    result = support_measurement(*upper, *lower)
+    assert result["status"] == "supported"
+    assert result["seat_z"] == pytest.approx(1)
+    assert result["fraction"] == pytest.approx(1)
+
+
+def test_preflight_and_strategy_switch_before_worker():
+    from src.blueprint_compiler import RepairBudget
+    tasks = [
+        {"id":"post","goal":"Post","objects":["Post"],"strategy":"primitive"},
+        {"id":"cap","goal":"Cap","objects":["Cap"],"strategy":"primitive",
+         "support":[{"upper":"Cap","lower":"Post","tolerance":.01,"max_overlap":0}]},
+    ]
+    plan = ConstructionPlan({"action":"plan","revision":0,"tasks":tasks},0)
+    cone = {"action":"execute","revision":0,"reason":"Post",
+            "operations":[{"op":"create","params":{"id":"Post","kind":"cone"}}]}
+    with pytest.raises(ValueError, match="zero flat upper contact area") as rejected:
+        plan.check_execution(cone,{})
+    policy = RepairBudget()
+    policy.record(0,"post",cone,{"code":rejected.value.code,"operation_index":0})
+    assert policy.context(0,"post")["avoid"] == {"Post":["create:cone"]}
+    frustum = {**cone, "operations":[{"op":"create",
+               "params":{"id":"Post","kind":"frustum","top_ratio":.6}}]}
+    policy.guard(0,"post",frustum)
+    plan.check_execution(frustum,{})
+
+
+def test_directional_query_routes_and_reports_hit():
+    from src.scene_tools import SpatialTools
+
+    class World:
+        def geometry(self, ident):
+            assert ident == "part"
+            v,t = box(-1,-1,0,1,1,2)
+            return {"vertices":v,"triangles":t}
+
+    tools = SpatialTools(World())
+    args = {"target":"part","point":[0,0,4],"direction":[0,0,-2],"max_distance":3}
+    hit = tools.call("surface_query",args)
+    assert hit["hit"] and hit["point"] == pytest.approx((0,0,2))
+    assert hit["distance"] == pytest.approx(2)
+    assert tools.call("surface_query",{**args,"max_distance":1}) == {"hit":False}

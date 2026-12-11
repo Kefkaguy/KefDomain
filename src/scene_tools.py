@@ -16,6 +16,8 @@ class SpatialTools:
             "certify": {"object_id": "string", "kind": "solid or surface", "pair_budget": "0..500000"},
             "probe": {"object_id": "string", "point": "XYZ", "tolerance": "positive number"},
             "surface": {"object_id": "string", "point": "XYZ"},
+            "surface_query": {"target": "string", "point": "XYZ",
+                              "direction": "optional nonzero XYZ", "max_distance": "optional positive number"},
             "support": {"object_id": "upper object ID", "other_id": "lower object ID",
                         "min_fraction": "optional fraction in (0,1]"},
             "signed_probe": {"object_id": "string", "point": "XYZ", "tolerance": "positive number"},
@@ -44,6 +46,18 @@ class SpatialTools:
     def call(self, name, args):
         if not isinstance(args, dict):
             raise ValueError("Tool arguments must be an object")
+        if name == "surface_query":
+            from src.spatial_registry import OPERATIONS, validate
+            from src.spatial_queries import ray_hit
+
+            validate(args, OPERATIONS["surface_query"].parameters)
+            maximum = args.get("max_distance", 100000.)
+            if "direction" not in args:
+                hit = self.world.exact(args["target"], args["point"])
+                return dict(hit, hit=True) if hit["distance"] <= maximum else {"hit": False}
+            geometry = self.world.geometry(args["target"])
+            return ray_hit(geometry["vertices"], geometry["triangles"],
+                           args["point"], args["direction"], maximum)
         if name == "support":
             from src.support_geometry import support_measurement
 
@@ -145,5 +159,4 @@ class SpatialTools:
             return sorted(result, key=lambda r: sum(x*x for x in r["aabb_gap"]))[:limit]
         raise ValueError(f"Unknown spatial tool {name!r}; use registered query tools: "
                          + ", ".join(sorted(self.catalog()))
-                         + ". For nearest surface use surface with object_id and point; "
-                         "surface_query is a geometry operation, not a read-only query.")
+                         + ". Use surface for nearest points or surface_query for directional rays.")

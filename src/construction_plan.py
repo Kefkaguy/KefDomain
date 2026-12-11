@@ -376,10 +376,46 @@ class ConstructionPlan:
         self.blueprint_errors.pop(self.active["id"],None)
         return proposal
 
+    def check_future_support(self, proposal):
+        """Reject analytically incompatible primitive plans before a worker runs.
+
+        Only prove what the primitive parameters establish. Defer uncertain
+        cases, rotations and later planned edits to measured geometry.
+        """
+        if not self.active:
+            return
+        index = self.tasks.index(self.active)
+        future = {}
+        for j, task in enumerate(self.tasks[index:], index):
+            for rule in task.get("support", []):
+                lower = rule["lower"]
+                if lower in self.active["objects"] and not any(
+                    lower in t["objects"] for t in self.tasks[index+1:j+1]
+                ):
+                    future.setdefault(lower, rule)
+        operations = proposal["operations"]
+        for i, step in enumerate(operations):
+            params = step["params"]
+            name = params.get("id")
+            if (step["op"] != "create" or params.get("kind") != "cone"
+                    or name not in future or any(params.get("rotation", [0,0,0])[:2])
+                    or any(s["params"].get("target") == name for s in operations[i+1:])):
+                continue
+            error = ValueError(
+                f"{name}: upright cone has zero flat upper contact area; "
+                f"required by {future[name]['upper']}. Choose a capped frustum, "
+                "loft, sweep or another suitable shape; do not shift the dependent object.")
+            error.code = "support_preflight"
+            error.operation_index = i
+            error.support_diagnostic = {"status": "lower_has_no_flat_seat",
+                                        "lower": name, "upper": future[name]["upper"]}
+            raise error
+
     def check_execution(self,proposal,scene):
         """A model execute is already a complete blueprint; no rewrapping required."""
         self.check_scope(proposal)
         check_inputs(proposal,scene)
+        self.check_future_support(proposal)
         creates = [s["params"]["id"] for s in proposal["operations"] if s["op"] in CREATES]
         if set(creates) - set(self.missing_objects(scene)) or len(creates) != len(set(creates)):
             raise ValueError("Create only missing declared objects, once each")

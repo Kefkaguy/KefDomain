@@ -512,6 +512,9 @@ def run(args):
                     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, OSError,
                             subprocess.SubprocessError) as exc:
                         feedback = {"status": "rejected", "detail": str(exc)}
+                        if getattr(exc, "code", None) == "support_preflight":
+                            feedback.update(code=exc.code, operation_index=exc.operation_index,
+                                            support_diagnostic=exc.support_diagnostic)
                     if tx.revision != before:
                         # Discard old revision caches, including tombstoned IDs, before external sync.
                         for old in objects:
@@ -567,7 +570,8 @@ def run(args):
                     if transport_failures >= 3:
                         report.update(status="model_unavailable", reason=feedback["detail"])
                         break
-                    if (task_before and tx.revision == before and not feedback.get("prerequisite_repair")
+                    if (task_before and tx.revision == before
+                            and not (isinstance(feedback, dict) and feedback.get("prerequisite_repair"))
                             and repair_budget.context(before,task_before)["failures"] >= 6):
                         report.update(status="construction_blocked", reason=f"{task_before}: six rejected actions without progress; " + str(feedback.get("detail","Unresolved construction failure")))
                         break

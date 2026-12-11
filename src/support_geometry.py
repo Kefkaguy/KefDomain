@@ -60,30 +60,69 @@ def extremal_cap(vertices, triangles, *, top):
     return z, faces
 
 
+def _height(point, triangle):
+    a, b, c = triangle
+    total = _cross(a, b, c)
+    u = _cross(a, point, c)/total
+    v = _cross(a, b, point)/total
+    return a[2]+u*(b[2]-a[2])+v*(c[2]-a[2])
+
+
 def support_measurement(upper_vertices, upper_triangles, lower_vertices,
                         lower_triangles, *, min_fraction=.05, max_pairs=200000):
-    """Calculate actual triangle-overlap area, including interior overhangs.
+    """Find the highest lower surface overlapping the upper bottom footprint.
 
-    For certified single solids, cap triangulations have disjoint interiors.
-    The fraction is relative to the upper object's bottom cap; the default
-    five percent is a geometric policy, not a physical stability criterion.
+    Intersect actual projected triangles, then evaluate their linear height
+    fields at overlap vertices. A positive-area horizontal contact patch must
+    exist at the limiting height; an apex or sloped surface is not a seat.
+    For certified single solids, coplanar cap triangles have disjoint interiors.
+    The minimum fraction is a geometric policy, not a stability certificate.
     """
     if not isfinite(min_fraction) or not 0 < min_fraction <= 1:
         raise ValueError("Support minimum fraction must be in (0, 1]")
     bottom, upper = extremal_cap(upper_vertices, upper_triangles, top=False)
-    top, lower = extremal_cap(lower_vertices, lower_triangles, top=True)
+    top, _ = extremal_cap(lower_vertices, lower_triangles, top=True)
     base_area = fsum(_area(t) for t in upper)
-    seat_area = fsum(_area(t) for t in lower)
     result = {"delta_z": top-bottom, "upper_area": base_area,
-              "lower_area": seat_area, "overlap_area": 0.,
+              "lower_area": 0., "overlap_area": 0.,
               "fraction": 0., "min_fraction": min_fraction}
     if not upper:
         return dict(result, status="upper_has_no_flat_base")
-    if not lower:
-        return dict(result, status="lower_has_no_flat_seat")
-    if len(upper)*len(lower) > max_pairs:
+    if len(upper)*len(lower_triangles) > max_pairs:
         return dict(result, status="pair_budget_exceeded")
-    area = fsum(_area(_clip(a, b)) for a in upper for b in lower)
+    extent = max(max(p[k] for p in lower_vertices)-min(p[k] for p in lower_vertices)
+                 for k in range(3))
+    eps = max(extent*1e-7, 1e-10)
+    faces = []
+    hits = []
+    highest = None
+    for face in lower_triangles:
+        points = [lower_vertices[i] for i in face]
+        xy = [tuple(p[:2]) for p in points]
+        signed = _cross(*xy)
+        if abs(signed) <= eps**2:
+            continue
+        flat = signed > 0 and max(p[2] for p in points)-min(p[2] for p in points) <= eps
+        height = max(p[2] for p in points)
+        if flat:
+            faces.append((height, _area(xy)))
+        for base in upper:
+            overlap = _clip(base, xy)
+            area = _area(overlap)
+            if area <= eps**2:
+                continue
+            local_top = max(_height(q, points) for q in overlap)
+            highest = local_top if highest is None else max(highest, local_top)
+            if flat:
+                hits.append((height, area))
+    if highest is None:
+        return dict(result, status="insufficient_overlap")
+    result["delta_z"] = highest-bottom
+    result["seat_z"] = highest
+    result["lower_area"] = fsum(a for z, a in faces if abs(z-highest) <= eps)
+    area = fsum(a for z, a in hits if abs(z-highest) <= eps)
     fraction = min(1., area/base_area)
-    return dict(result, overlap_area=area, fraction=fraction,
-                status="supported" if fraction >= min_fraction else "insufficient_overlap")
+    result.update(overlap_area=area, fraction=fraction)
+    if not area:
+        return dict(result, status="lower_has_no_flat_seat")
+    return dict(result, status="supported" if fraction >= min_fraction else "insufficient_overlap")
