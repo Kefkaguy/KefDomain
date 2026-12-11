@@ -471,7 +471,10 @@ def run(args):
                             "state": "milestones_verified" if plan.active is None else "construction_in_progress",
                             "checkpoint_sha256": tx.accepted["sha256"],
                         })
+                    detail_path = output / f"feedback-{turn+1:03d}.json"
+                    write_json(detail_path, feedback)
                     report["attempts"].append({"turn": turn, "action": action, "revision": tx.revision,
+                                               "feedback_file": detail_path.name,
                                                "source": "host" if auto_finish or auto_build is not None else "model",
                                                "feedback": bounded(feedback)})
                     write_json(output / "v2-report.json", report)

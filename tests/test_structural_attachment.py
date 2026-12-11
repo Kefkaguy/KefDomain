@@ -69,3 +69,47 @@ def test_unknown_contact_gets_computational_retry():
     world = World()
     assert measured_contact(world,"a","b",.001)["status"] == "surface_contact"
     assert world.calls == [4000,250000]
+
+
+def test_automatic_blueprint_side_attachments_in_blender(monkeypatch,tmp_path):
+    import json
+    import os
+    from types import SimpleNamespace
+    from scripts import run_scene_world_agent as agent
+    from src.scene_world import SceneWorld
+
+    if not os.getenv("KEFDOMAIN_BLENDER"):
+        pytest.skip("Requires Blender")
+    def build(part,scale,rgba):
+        return [{"op":"create","params":{"id":part,"kind":"box",
+                 "scale":scale,"rgba":rgba}}]
+    a = rule("ArmA")
+    b = {**rule("ArmB"),"at":[0,.5,.7],"anchor":[1,.5,.5]}
+    tasks = [
+        task("post","Post",build=build("Post",[.4,.4,5],[.4,.2,.1,1])),
+        task("arm_a","ArmA",build=build("ArmA",[1,.2,.2],[.3,.2,.1,1]),attachment=[a]),
+        task("arm_b","ArmB",build=build("ArmB",[1,.2,.2],[.3,.2,.1,1]),attachment=[b]),
+    ]
+    calls = []
+    def request(*args,**kwargs):
+        calls.append(kwargs)
+        return json.dumps(proposal(*tasks))
+    monkeypatch.setattr(agent,"request_model",request)
+    output = tmp_path/"run"
+    result = agent.run(SimpleNamespace(
+        goal="Create a post and two side-mounted arms",output=output,
+        blender=os.environ["KEFDOMAIN_BLENDER"],source=None,reference=None,vision=False,
+        endpoint="http://127.0.0.1:8080/v1/chat/completions",model=None,server_exe=None,
+        server_model=None,moge_python=None,sam_python=None,turns=1,seconds=120,
+        worker_seconds=30,worker_calls=8))
+    assert result["status"] == "agent_finish_unverified"
+    assert result["geometry_state"] == "milestones_verified"
+    assert result["accepted_revision"] == 3
+    assert result["model_turns"] == len(calls) == 1
+    assert result["automatic_blueprint_accepted"] == ["arm_a","arm_b","post"]
+    with SceneWorld(output/"scene-space.sqlite3") as w:
+        ids = {o["metadata"].get("native_id",o["name"]):o["id"] for o in w.objects()}
+        for name,z in (("ArmA",-.5),("ArmB",1.)):
+            lo,hi = w.inspect(ids[name])["bounds"]
+            assert (lo[2]+hi[2])/2 == pytest.approx(z,abs=1e-5)
+            assert w.contact(ids[name],ids["Post"])["status"] == "surface_contact"

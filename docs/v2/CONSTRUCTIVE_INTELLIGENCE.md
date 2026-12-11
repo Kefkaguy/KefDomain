@@ -48,3 +48,46 @@ shallow objects. Unknown or ambiguous endpoints and cycles are explicitly
 rejected; no declared constraint is silently discarded. The report records
 relationship moves and planning failures. After three rejected initial plans,
 the runner reports planning_failed rather than consuming the full turn budget.
+
+## Structural placement and mandatory construction blueprints
+
+New model-generated plans must include a `build` list on every task. Every
+new object must be created exactly once by its task's blueprint. Existing
+objects may be edited and assembly-only tasks may have an empty list.
+Pre-authored plans and the explicit direct baseline remain backward compatible.
+The host executes each initial build once; unsuccessful or incomplete tasks
+still need model repair. The runner records both attempted and accepted
+automatic blueprint task IDs, and allocates at least 4096 response tokens
+to initial planning (subject to the model's context and time budget).
+
+A separate `attachment` rule translates a child's selected anchor to a
+measured parent surface while preserving orientation. Both `anchor` (child)
+and `at` (parent) are normalized world-space bounding-box coordinates
+in [0,1]^3. The parent surface is found by nearest-point measurement;
+optional inset is world units along the inward normal. Example:
+
+```json
+{"child":"Arm","parent":"Post","anchor":[0,0.5,0.5],
+ "at":[1,0.5,0.4],"inset":0.01,"tolerance":0.02}
+```
+
+This is not an exact path parameterization or a rigid-joint solver; the
+anchor must represent the intended connecting region and final contact is
+measured. Vertical support still means resting on top. Mixed or duplicate
+automatic placements for a child within one task are rejected rather than
+silently choosing one. Attachment dependencies order construction.
+
+Contact uses a best-first dual BVH, canonical query order and a bounded
+revision-pair cache. Triangle budgets count exact candidate evaluations;
+the node traversal and queue also have explicit limits. Contact is a
+surface-distance measurement, not a certificate of solid collision or
+physical stability. Unknown milestone contact is retried automatically
+with a larger bounded budget; unknown is not treated as separation.
+The visual reviewer now receives stricter goal/quality instructions, but
+its judgment remains fallible.
+
+Run:
+```powershell
+python -m pytest tests/test_contact_search.py tests/test_structural_attachment.py tests/test_blueprint_construction.py -q
+python -m pytest -q -rs
+```
