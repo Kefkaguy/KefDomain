@@ -1,5 +1,6 @@
 """Persistent scene registry and bounded, lazy mesh-backed spatial field."""
 import json
+from copy import deepcopy
 import os
 import sqlite3
 import sys
@@ -63,6 +64,7 @@ class SceneWorld:
         self.db.commit()
         self.pages = SpatialPages(self.db, max_page_bytes) if max_page_bytes else None
         self.meshes, self.cells = OrderedDict(), OrderedDict()
+        self.certificates = OrderedDict()
         self.hits = self.misses = self.evictions = 0
         self._signed_key = self._signed_field = None
         self._signed_bytes = 0
@@ -103,6 +105,7 @@ class SceneWorld:
                 self._drop_cell(key)
             for key in list(self.vdb_fields):
                 self._drop_vdb(key)
+            self.certificates.clear()
             raise
         finally:
             self._batch_active = False
@@ -232,7 +235,13 @@ class SceneWorld:
         from src.geometry_contracts import certify_mesh
 
         key, mesh = self._mesh(object_id)
-        return dict(certify_mesh(mesh, kind, pair_budget=pair_budget), id=object_id, revision=key[1])
+        cache_key = (key, kind, pair_budget)
+        if cache_key not in self.certificates:
+            self.certificates[cache_key] = certify_mesh(mesh, kind, pair_budget=pair_budget)
+            if len(self.certificates) > 128:
+                self.certificates.popitem(last=False)
+        self.certificates.move_to_end(cache_key)
+        return dict(deepcopy(self.certificates[cache_key]), id=object_id, revision=key[1])
 
     def inspect(self, object_id, *, certify=False, kind="solid"):
         key, mesh = self._mesh(object_id)

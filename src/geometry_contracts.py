@@ -169,24 +169,33 @@ def certify_mesh(mesh, kind="solid", *, pair_budget=DEFAULT_PAIR_BUDGET):
             "Use replace_mesh to close boundaries, remove unused vertices or rebuild singular topology",
         ]
         return report
-    for i, first in enumerate(triangles):
-        for j in range(i + 1, len(triangles)):
+    # Only overlapping AABBs consume the exact-predicate budget. Inclusive
+    # comparisons preserve touching candidates and avoid false certification.
+    axis = max(range(3), key=lambda k: mesh.bounds[1][k] - mesh.bounds[0][k])
+    order = sorted(range(len(triangles)), key=lambda i: (mesh.boxes[i][0][axis], i))
+    active = []
+    for i in order:
+        first = triangles[i]
+        a = mesh.boxes[i]
+        active = [j for j in active if mesh.boxes[j][1][axis] >= a[0][axis]]
+        for j in active:
+            b = mesh.boxes[j]
+            if any(a[1][k] < b[0][k] or b[1][k] < a[0][k] for k in range(3)):
+                continue
             if report["pairs_visited"] >= pair_budget:
                 failures.append("Self-intersection pair budget exhausted")
                 report["repair_hints"].append("Simplify the mesh and request certification again")
                 return report
             report["pairs_visited"] += 1
-            a, b = mesh.boxes[i], mesh.boxes[j]
-            if any(a[1][axis] < b[0][axis] or b[1][axis] < a[0][axis] for axis in range(3)):
-                continue
             shared_ids = set(mesh.triangles[i]).intersection(mesh.triangles[j])
             shared = [vertices[k] for k in sorted(shared_ids)]
             points = _intersection_points(first, triangles[j])
             if any(not _in_shared_simplex(point, shared) for point in points):
-                report.update(status="invalid", intersection_triangles=[i, j])
+                report.update(status="invalid", intersection_triangles=sorted((i, j)))
                 failures.append("Self-intersection or contact beyond shared topology")
                 report["repair_hints"].append("Rebuild the intersecting faces with replace_mesh")
                 return report
+        active.append(i)
     report.update(status="certified", self_intersection_certified_absent=True)
     topo["self_intersection_certified_absent"] = True
     report["solid_validity_certified" if kind == "solid" else "surface_validity_certified"] = True
