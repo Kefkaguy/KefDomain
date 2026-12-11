@@ -21,15 +21,18 @@ def write(path, data):
     path.write_text(json.dumps(data, allow_nan=False, indent=2), encoding="utf-8")
 
 
-def camera_settings(scene_report, direction=(3., -4., 2.8)):
+def camera_frame(scene_report):
     boxes = [o["evaluated"]["bounds"] for o in scene_report["objects"].values()
              if o["type"] == "MESH" and not o["hidden"] and o["evaluated"]["bounds"]]
     if not boxes:
-        center, radius = Vector((0, 0, 0)), 1.
-    else:
-        low = Vector(tuple(min(box[0][i] for box in boxes) for i in range(3)))
-        high = Vector(tuple(max(box[1][i] for box in boxes) for i in range(3)))
-        center, radius = (low + high) / 2, max((high - low).length / 2, .0001)
+        return Vector((0, 0, 0)), 1.
+    low = Vector(tuple(min(box[0][i] for box in boxes) for i in range(3)))
+    high = Vector(tuple(max(box[1][i] for box in boxes) for i in range(3)))
+    return (low + high) / 2, max((high - low).length / 2, .0001)
+
+
+def camera_settings(scene_report, direction=(3., -4., 2.8)):
+    center, radius = camera_frame(scene_report)
     position = center + Vector(direction).normalized() * 3 * radius
     rotation = (center - position).to_track_quat("-Z", "Y")
     return {"position": list(position), "rotation": list(rotation), "scale": 2.25 * radius,
@@ -44,7 +47,7 @@ def preview(calibration, path):
     scene.collection.objects.link(obj)
     scene.camera = obj
     scene.render.engine = "BLENDER_WORKBENCH"
-    scene.render.resolution_x = scene.render.resolution_y = SIZE
+    scene.render.resolution_x = scene.render.resolution_y = calibration.get("size", SIZE)
     scene.render.resolution_percentage = 100
     scene.render.pixel_aspect_x = scene.render.pixel_aspect_y = 1
     if calibration.get("projection") == "orthographic":
@@ -167,7 +170,7 @@ def execute(job, directory):
     completed = []
     assembly = None
     try:
-        if job["mode"] in {"seed", "reconstruct"}:
+        if job["mode"] in {"seed", "reconstruct", "design_build", "design_assembly"}:
             seed_scene()
         before, previous = collect()
         if job["mode"] == "ground":
@@ -176,6 +179,18 @@ def execute(job, directory):
             return
         after, current = before, previous
         changes = {}
+        if job["mode"] == "design_build":
+            from src.design_blender import build
+
+            build(job["plan"])
+            after, current = collect()
+            changes = enforce(before, after, previous, current, {}, set(after["objects"]))
+        if job["mode"] == "design_assembly":
+            from src.reference_blender import assemble
+
+            assemble(job["assembly"], parent_parts=False)
+            after, current = collect()
+            changes = enforce(before, after, previous, current, {}, set(after["objects"]))
         if job["mode"] == "apply":
             proposal = decision(json.dumps(job["decision"]), job["revision"])
             constraints = proposal.get("constraints", {})
@@ -239,8 +254,30 @@ def execute(job, directory):
             preview(camera_settings(after, (-3., 4., -2.)), directory / "alternate.png")
         elif job["spec"].get("whole_scene_volumes") or job["spec"].get("semantic_assembly"):
             preview(camera_settings(after, (4., -.5, 2.)), directory / "alternate.png")
+        design = {}
+        if "design_spec" in job:
+            from src.design_blender import audit, orbit
+
+            design = audit(job["design_spec"], after, current)
+            center, radius = camera_frame(after)
+            design["frame"] = job.get("design_frame") or {"center": list(center), "radius": radius}
+            design["views"] = []
+            if job.get("design_views"):
+                for label, view in orbit(design["frame"]):
+                    preview(view, directory / f"{label}.png")
+                    design["views"].append(label)
+            if job.get("design_camera"):
+                preview(job["design_camera"], directory / "reference-view.png")
+                design["reference_view"] = "reference-view.png"
+                if job.get("design_reference_ids"):
+                    from src.reference_blender import ray_measure
+
+                    ray_measure(directory / "reference-visibility.npz", job["design_camera"],
+                                job["design_reference_ids"], after, current)
         write(path, {"status": "accepted", "scene": after, "camera": camera,
-                     "operations": completed, "changes": changes, **({"assembly": assembly} if assembly else {})})
+                     "operations": completed, "changes": changes,
+                     **({"assembly": assembly} if assembly else {}),
+                     **({"design": design} if design else {})})
     except (ValueError, RuntimeError, OverflowError) as exc:
         write(path, {"status": "rejected", "code": getattr(exc, "code", "geometry_error"),
                      "detail": str(exc)[:700], "operation_index": index,

@@ -66,6 +66,44 @@ In enhanced mode, Molmo processes the reference before modeling, and later analy
 
 The existing procedural forest/coastal planet generator, generic primitive creation, calibrated render inspection and grounded-edit workflows are retained as research baselines, synthetic fixtures and reusable utilities. They are not the primary architecture for arbitrary modeling. Previous headless spatial grounding, protected-object editing and export experiments remain useful; these mechanisms have not all been integrated into the live MCP agent.
 
+#### Design spec correction loop
+
+Run from the repository in PowerShell with Blender, the reconstruction extras, and
+`llama-server` available. Supply `--goal`, `--reference`, or both. With both inputs,
+the text supplies the creative direction. Reference runs use MoGe for depth and normals,
+Molmo for grounded part discovery, and SAM for masks. The fitted model supplies measured
+geometry, color, and a reference camera. Qwen plans from this evidence and proposes edits
+against the design spec.
+
+```powershell
+.\.venv\Scripts\python.exe .\scripts\run_design_loop.py `
+  --goal "A low-poly island with a house and a tree grounded on the island" `
+  --reference "C:\path\to\reference.jpg" `
+  --moge-python "C:\path\to\MoGe3\.venv\Scripts\python.exe" `
+  --perception-cache "C:\path\to\huggingface" `
+  --blender "C:\Program Files\Blender Foundation\Blender 4.5\blender.exe" `
+  --rounds 8 --candidates 2 `
+  --output ("outputs\design-loop-" + (Get-Date -Format yyyyMMdd-HHmmss))
+```
+
+The runner freezes `design_spec.json`, builds editable meshes, and checks every revision
+against the same contract. The checks use evaluated Blender geometry, material and shading
+measurements, a ten-view turntable, and image comparison when the spec includes a reference
+criterion. Repairs run on disposable checkpoints. The runner updates `accepted.json` only
+when measured loss drops and each check holds or improves. Open the `scene` named in that
+file. `loop_report.json` lists the checks, attempted edits, and any unresolved failures.
+The model can plan solid primitives and custom polygon meshes. It can propose additional
+meshes and geometry edits during correction. Reference runs also report calibrated mask
+overlap for comparison. The model budgets allow 8,192 tokens for initial planning, 4,096
+for the spec, 4,096 per correction proposal, 2,048 per visual inspection, and a 32,768-token
+context. Use `--evidence` with a matching perception run to reuse completed observations.
+
+For a deterministic replay, supply `--spec path\to\design_spec.json`,
+`--initial-plan path\to\plan.json`, and `--math-only`. You can use
+`--source path\to\scene.blend` in place of `--initial-plan`. Provide the reference
+again if the saved spec contains a reference check. Visual checks stay unresolved
+in math-only mode.
+
 ## Current status
 
 | Capability | Status | Evidence |

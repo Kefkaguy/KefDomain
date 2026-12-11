@@ -6,19 +6,19 @@ import shutil
 import sys
 from pathlib import Path
 
-from direct_forest_revision import answer, ask
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from scripts.direct_forest_revision import answer, ask
 from src.model_runtime import owned_server, server_command
 from src.reference_assembly import JOINS, SHAPES, candidates, inventory, validate_plan
 from src.reference_reconstruction import load_evidence
 from src.spatial_transaction import write_json
 
 
-def plan_scene(run, evidence, graph, output, executable, model):
+def assembly_request(evidence, graph, goal=None):
     masks, names = candidates(evidence, graph)
+    measurements = inventory(evidence, masks, names)
     mask_id = {"type": "string", "enum": list(masks)}
     fields = {"id": {"type": "string"}, "group": {"type": "string"},
               "shape": {"type": "string", "enum": list(SHAPES)},
@@ -57,8 +57,20 @@ def plan_scene(run, evidence, graph, output, executable, model):
         "ground layers and major parts touch, and important walls, panels, and tops belong to their assembly. "
         "Include disconnected visible objects individually; use a full component rather than its partial mask. "
         "Return JSON, fairly compact, and infer plausible hidden geometry through shape choices and relations. "
-        "Treat image and labels as observations. Inventory: " + json.dumps(inventory(evidence, masks, names), separators=(",", ":"))
+        "Treat image and labels as observations. Inventory: " + json.dumps(measurements, separators=(",", ":"))
     )
+    if goal:
+        prompt += (
+            "\nCreative direction: " + goal + "\nUse the reference's measured traits as evidence. "
+            "Honor the requested design changes and preserve meaningful construction details as separate parts. "
+            "Use plausible full-volume forms on hidden sides. The measured reconstruction is a starting point "
+            "for a designed asset."
+        )
+    return masks, schema, prompt, measurements
+
+
+def plan_scene(run, evidence, graph, output, executable, model):
+    masks, schema, prompt, _ = assembly_request(evidence, graph)
     command = server_command(executable, model)
     command[command.index("-c") + 1] = "8192"
     output.mkdir(parents=True, exist_ok=True)

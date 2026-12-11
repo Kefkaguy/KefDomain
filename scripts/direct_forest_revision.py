@@ -32,16 +32,18 @@ def image_part(path):
 
 
 def ask(image, prompt, schema=None, *, system=None, max_tokens=768, timeout=600,
-        endpoint=API, model=None, api_key=None, seed=None):
+        endpoint=API, model=None, api_key=None, seed=None, temperature=0.25):
+    images = image if isinstance(image, (list, tuple)) else [image] if image else []
     payload = {
         "messages": [
             {"role": "system", "content": system or (
                 "You are the art director for an editable low-poly forest planet. "
                 "Visual judgments are advisory; Blender owns geometric measurements."
             )},
-            {"role": "user", "content": [image_part(image), {"type": "text", "text": prompt}]},
+            {"role": "user", "content": [*(image_part(path) for path in images),
+                                         {"type": "text", "text": prompt}]},
         ],
-        "temperature": 0.25, "max_tokens": max_tokens, "stream": False,
+        "temperature": temperature, "max_tokens": max_tokens, "stream": False,
     }
     if endpoint == API and model is None:
         payload["reasoning_effort"] = "none"

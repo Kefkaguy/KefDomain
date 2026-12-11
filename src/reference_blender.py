@@ -174,7 +174,7 @@ def assembled_part(row):
     raise ValueError(f"Unsupported assembly shape {shape}")
 
 
-def assemble(spec):
+def assemble(spec, *, parent_parts=True):
     groups = {}
     for row in spec["objects"]:
         key, kind = row["id"], row["kind"]
@@ -191,14 +191,16 @@ def assemble(spec):
             objects = [hull_object(key, row["vertices"], row["location"])]
         elif kind == "assembled_part":
             obj = assembled_part(row)
-            if row["group"] not in groups:
-                group = bpy.data.objects.new("Assembly " + row["group"], None)
-                group.empty_display_size = .07
-                bpy.context.scene.collection.objects.link(group)
-                group.location = obj.location
-                groups[row["group"]] = group
-            obj.parent = groups[row["group"]]
-            obj.location -= obj.parent.location
+            if parent_parts:
+                if row["group"] not in groups:
+                    group = bpy.data.objects.new("Assembly " + row["group"], None)
+                    group.empty_display_size = .07
+                    bpy.context.scene.collection.objects.link(group)
+                    group.location = obj.location
+                    groups[row["group"]] = group
+                obj.parent = groups[row["group"]]
+                obj.location -= obj.parent.location
+            obj["assembly_group"] = row["group"]
             obj["evidence_masks"] = ",".join(row["evidence_masks"])
             objects = [obj]
         elif kind == "observed_surface":

@@ -9,15 +9,15 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from direct_forest_revision import answer, ask
-from moge_geometry import observe_moge
 from PIL import Image
-from plan_reference_scene import plan_scene
-from sam_geometry import observe_sam
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from scripts.direct_forest_revision import answer, ask
+from scripts.moge_geometry import observe_moge
+from scripts.plan_reference_scene import plan_scene
+from scripts.sam_geometry import observe_sam
 from src.model_runtime import owned_server, server_command
 from src.molmo_inventory import observe_molmo_inventory
 from src.reference_assembly import build_spec, candidates
