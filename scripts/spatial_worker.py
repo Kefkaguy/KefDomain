@@ -200,7 +200,8 @@ def execute(job, directory):
             index = None
             # Resolve declared support relationships on the evaluated spatial geometry
             # before saving. Do not move objects outside the active mutation scope.
-            from src.spatial_synthesis import footprint_shift, support_offset
+            from src.spatial_synthesis import footprint_shift
+            from src.support_geometry import support_measurement
             for rule in job.get("alignment_rules", []):
                 if rule["object"] not in affected:
                     continue
@@ -262,10 +263,20 @@ def execute(job, directory):
                                 bpy.context.view_layer.update()
                                 after,current = collect()
                                 a = current[child][1]
-                            delta = support_offset(a.points,b.points,b.triangles)
+                            measurement = support_measurement(
+                                a.points, a.triangles, b.points, b.triangles,
+                                min_fraction=rule.get("min_fraction", .05))
+                            measurement.update(upper=child, lower=parent)
+                            if measurement["status"] != "supported":
+                                error = Rejected("support_unsuitable",
+                                    f"{child} / {parent}: {measurement['status']}; "
+                                    f"contact fraction {measurement['fraction']:.6g}; "
+                                    "inspect actual seat and base geometry")
+                                error.support_diagnostic = measurement
+                                raise error
+                            delta = measurement["delta_z"]
                             if abs(delta) > rule["tolerance"]*.5:
                                 obj.location.z += delta
-                            measurement = {"upper":child,"lower":parent,"delta_z":delta}
                         completed.append({"operation":"solve_"+("attachment" if kind=="surface" else kind),
                                           "affected":[child],"measurement":measurement})
                     bpy.context.view_layer.update()
@@ -336,7 +347,10 @@ def execute(job, directory):
         write(path, {"status": "rejected", "code": getattr(exc, "code", "geometry_error"),
                      "geometry_contracts": contract_reports,
                      "detail": str(exc)[:700], "operation_index": index,
-                     "discarded_operations": completed, **({"assembly": assembly} if assembly else {})})
+                     "discarded_operations": completed,
+                     **({"support_diagnostic": exc.support_diagnostic}
+                        if hasattr(exc, "support_diagnostic") else {}),
+                     **({"assembly": assembly} if assembly else {})})
 
 
 if __name__ == "__main__":

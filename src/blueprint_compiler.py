@@ -115,6 +115,8 @@ def family(step):
         for name,keys in MESH_FORMATS.items():
             if any(k in p and p[k] != [] for k in keys):
                 return name
+    if op == "create" and isinstance(p.get("kind"), str):
+        return "create:"+p["kind"]
     if op in {"create","implicit_mesh","duplicate"}:
         return op
     return None
@@ -149,7 +151,7 @@ class RepairBudget:
             token = batch_fingerprint(item)
             state["fingerprints"].add(token)
             detail = str(feedback.get("detail",""))
-            is_geometry = (feedback.get("code") in {"invalid_face","geometry_contract"}
+            is_geometry = (feedback.get("code") in {"invalid_face","geometry_contract","support_preflight"}
                            or token in state["geometry_fingerprints"]
                            or "invalid array length" in detail and ".sections" in detail)
             if is_geometry:
@@ -175,7 +177,7 @@ class RepairBudget:
                     key = next(iter(candidates))
                     count = state["families"].get(key,0)+1
                     state["families"][key] = count
-                    if count >= 2:
+                    if count >= 2 or feedback.get("code") == "support_preflight":
                         state["avoid"].setdefault(key[0],set()).add(key[1])
         state["last"] = {"detail":str(feedback.get("detail",feedback.get("code","Rejected")))[:1000],
                          "operations_json":json.dumps(rows,ensure_ascii=True)[:1800]}
@@ -196,7 +198,7 @@ class RepairBudget:
             p = step["params"]
             target = p.get("id",p.get("target"))
             if isinstance(target,str) and kind in state["avoid"].get(target,set()):
-                raise ValueError(f"{target}: construction strategy {kind} failed twice. Use a different representation appropriate to the required shape.")
+                raise ValueError(f"{target}: construction strategy {kind} is known to be incompatible or repeatedly failed. Use a different representation appropriate to the required shape.")
 
     def context(self,revision,task):
         state = self.state(revision,task)

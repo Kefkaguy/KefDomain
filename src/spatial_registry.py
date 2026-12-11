@@ -88,8 +88,8 @@ class Operation:
 
 OPERATIONS = {
     "create": Operation("Create a generic primitive", record(
-        {"id": ID, "kind": enum("box", "sphere", "icosphere", "cylinder", "cone", "plane")},
-        {**TRANSFORM, "segments": integer(3, 64), "rgba": COLOR}), "Unused id", "Add one object", "Mesh exists",
+        {"id": ID, "kind": enum("box", "sphere", "icosphere", "cylinder", "cone", "frustum", "plane")},
+        {**TRANSFORM, "segments": integer(3, 64), "top_ratio": number(.000001, 1), "rgba": COLOR}), "Unused id", "Add one object", "Mesh exists",
         geometry="primitives"),
     "mesh": Operation("Create a mesh from raw indices, profile/sections loft, or path/radii sweep", record(
         {"id": ID}, {**MESH_INPUT, **TRANSFORM, "rgba": COLOR}),
@@ -346,6 +346,8 @@ def prompt_catalog():
         "All source mesh operands remain unchanged; output is resolution-limited triangulated geometry. "
         "\ncreate.segments controls sphere/cylinder/cone resolution (integer 3..64, default 16; sphere >=6); "
         "omit segments for box, plane and icosphere; icosphere uses fixed subdivisions=2. "
+        "For a capped taper use kind=frustum with top_ratio in (0,1]; "
+        "scale sets bottom diameter and height; top_ratio is top/bottom diameter. "
         "Use create_loft with profile:[[x,y],...] and sections:[{center:[x,y,z],scale:[sx,sy]},...]. "
         "Example: {op:'create_loft',params:{id:'Part',profile:[[-1,-1],[1,-1],[1,1],[-1,1]],"
         "sections:[{center:[0,0,0],scale:[1,1]},{center:[0,0,3],scale:[0.6,0.6]}]}}. "
@@ -426,8 +428,11 @@ def decision(raw, revision):
             raise
         if public in MESH_ALIASES:
             step["op"] = MESH_ALIASES[public][0]
+        if step["op"] == "create":
+            if ("top_ratio" in params) != (params["kind"] == "frustum"):
+                raise ValueError("frustum requires top_ratio; other primitives do not accept it")
         if step["op"] == "create" and "segments" in params:
-            minimum = 3 if params["kind"] in {"cone", "cylinder"} else 6 if params["kind"] == "sphere" else 8
+            minimum = 3 if params["kind"] in {"cone", "cylinder", "frustum"} else 6 if params["kind"] == "sphere" else 8
             validate(params["segments"], integer(minimum, 64), f"operations[{index}].segments")
         if step["op"] == "implicit_mesh":
             from src.implicit_geometry import validate_nodes

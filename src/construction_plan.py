@@ -44,7 +44,8 @@ TASK = record({
         "tolerance": number(.000001, 1)}, {"inset": number(0, 100)}), 0, 12),
     "support": array(record({"upper": ID, "lower": ID, "tolerance": number(.000001, 1),
                               "max_overlap": number(0, 10000)},
-                             {"uv": array(number(0, 1), 2, 2)}), 0, 12),
+                             {"uv": array(number(0, 1), 2, 2),
+                              "min_fraction": number(.000001, 1)}), 0, 12),
     "contact": array(record({"objects": array(ID, 2, 2),
                              "tolerance": number(0.000001, 1)}), 0, 8),
 })
@@ -375,13 +376,64 @@ class ConstructionPlan:
         self.blueprint_errors.pop(self.active["id"],None)
         return proposal
 
+    def check_future_support(self, proposal):
+        """Reject analytically incompatible primitive plans before a worker runs.
+
+        Only prove what the primitive parameters establish. Defer uncertain
+        cases, rotations and later planned edits to measured geometry.
+        """
+        if not self.active:
+            return
+        index = self.tasks.index(self.active)
+        future = {}
+        for j, task in enumerate(self.tasks[index:], index):
+            for rule in task.get("support", []):
+                lower = rule["lower"]
+                if lower in self.active["objects"] and not any(
+                    lower in t["objects"] for t in self.tasks[index+1:j+1]
+                ):
+                    future.setdefault(lower, rule)
+        operations = proposal["operations"]
+        for i, step in enumerate(operations):
+            params = step["params"]
+            name = params.get("id")
+            if (step["op"] != "create" or params.get("kind") != "cone"
+                    or name not in future or any(params.get("rotation", [0,0,0])[:2])
+                    or any(s["params"].get("target") == name for s in operations[i+1:])):
+                continue
+            error = ValueError(
+                f"{name}: upright cone has zero flat upper contact area; "
+                f"required by {future[name]['upper']}. Choose a capped frustum, "
+                "loft, sweep or another suitable shape; do not shift the dependent object.")
+            error.code = "support_preflight"
+            error.operation_index = i
+            error.support_diagnostic = {"status": "lower_has_no_flat_seat",
+                                        "lower": name, "upper": future[name]["upper"]}
+            raise error
+
     def check_execution(self,proposal,scene):
         """A model execute is already a complete blueprint; no rewrapping required."""
         self.check_scope(proposal)
         check_inputs(proposal,scene)
+        self.check_future_support(proposal)
         creates = [s["params"]["id"] for s in proposal["operations"] if s["op"] in CREATES]
         if set(creates) - set(self.missing_objects(scene)) or len(creates) != len(set(creates)):
             raise ValueError("Create only missing declared objects, once each")
+
+    def reopen_support_prerequisite(self, diagnostic, revision):
+        """Reopen only a proven missing seat, not arbitrary user-authored geometry."""
+        if diagnostic.get("status") != "lower_has_no_flat_seat" or not self.active:
+            return None
+        lower, upper = diagnostic.get("lower"), diagnostic.get("upper")
+        if not any(r["lower"] == lower and r["upper"] == upper
+                   for r in self.active.get("support", [])):
+            return None
+        owner = next((t for t in self.tasks if lower in t["objects"]
+                      and t["id"] in self.completed), None)
+        if owner is None:
+            return None
+        self.reopen([owner["id"]], [lower], revision)
+        return owner["id"]
 
     def allowed(self, task):
         return self.repair_scopes.get(task["id"], task["objects"])
@@ -473,13 +525,20 @@ class ConstructionPlan:
                 failures.append(f"{upper} / {lower}: support geometry missing")
                 continue
             tol = rule["tolerance"]
-            from src.spatial_synthesis import support_offset
+            from src.support_geometry import support_measurement
 
             try:
                 upper_mesh = world.geometry(ids[upper])
                 lower_mesh = world.geometry(ids[lower])
-                offset = support_offset(upper_mesh["vertices"], lower_mesh["vertices"],
-                                        lower_mesh["triangles"])
+                measurement = support_measurement(
+                    upper_mesh["vertices"], upper_mesh["triangles"],
+                    lower_mesh["vertices"], lower_mesh["triangles"],
+                    min_fraction=rule.get("min_fraction", .05))
+                if measurement["status"] != "supported":
+                    failures.append(f"{upper} / {lower}: {measurement['status']}; "
+                                    f"contact fraction {measurement['fraction']:.6g}")
+                    continue
+                offset = measurement["delta_z"]
             except ValueError as exc:
                 failures.append(f"{upper} / {lower}: {exc}")
                 continue
