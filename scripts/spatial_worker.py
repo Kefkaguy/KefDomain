@@ -200,42 +200,49 @@ def execute(job, directory):
             index = None
             # Resolve declared support relationships on the evaluated spatial geometry
             # before saving. Do not move objects outside the active mutation scope.
-            from src.spatial_synthesis import footprint_shift, support_offset
-            pending = [r for r in job.get("support_rules", []) if r["upper"] in affected]
-            while pending:
-                moving = {r["upper"] for r in pending}
-                ready = [r for r in pending if r["lower"] not in moving]
-                if not ready:
-                    raise Rejected("support_cycle", "Cyclic support relationships cannot be solved")
-                if len({r["upper"] for r in ready}) != len(ready):
-                    raise Rejected("support_ambiguous", "Automatic placement requires one support per object in a batch")
-                for rule in ready:
-                    upper, lower = rule["upper"], rule["lower"]
-                    if upper not in current or lower not in current:
-                        raise Rejected("support_missing", f"Missing support geometry: {upper} / {lower}")
-                    from src.spatial_blender import object_by_id, static_transform
+            from src.spatial_synthesis import attachment_delta, footprint_shift, support_offset
+            from src.scene_mesh import TriangleMesh
+            from src.spatial_blender import object_by_id, static_transform
 
-                    obj = object_by_id(upper)
+            pending = [("support",r,r["upper"],r["lower"]) for r in job.get("support_rules", [])
+                       if r["upper"] in affected]
+            pending.extend(("attachment",r,r["child"],r["parent"]) for r in job.get("attachment_rules", [])
+                           if r["child"] in affected)
+            if len({row[2] for row in pending}) != len(pending):
+                raise Rejected("placement_ambiguous", "One automatic placement relationship per object")
+            while pending:
+                moving = {row[2] for row in pending}
+                ready = [row for row in pending if row[3] not in moving]
+                if not ready:
+                    raise Rejected("placement_cycle", "Cyclic placement relationships cannot be solved")
+                for kind,rule,child,parent in ready:
+                    if child not in current or parent not in current:
+                        raise Rejected("placement_missing", f"Missing geometry: {child} / {parent}")
+                    obj = object_by_id(child)
                     static_transform(obj)
-                    a,b = current[upper][1],current[lower][1]
-                    if "uv" in rule:
-                        dx,dy = footprint_shift(a.points,b.points,rule["uv"])
-                        obj.location.x += dx
-                        obj.location.y += dy
-                        bpy.context.view_layer.update()
-                        after,current = collect()
-                        a = current[upper][1]
+                    a,b = current[child][1],current[parent][1]
                     try:
-                        delta = support_offset(a.points,b.points,b.triangles)
+                        if kind == "attachment":
+                            shift = attachment_delta(a.points,TriangleMesh(b.points,b.triangles),rule)
+                            obj.location += Vector(shift)
+                            measurement = {"child":child,"parent":parent,"delta":list(shift),"at":rule["at"]}
+                        else:
+                            dx,dy = footprint_shift(a.points,b.points,rule["uv"]) if "uv" in rule else (0.,0.)
+                            if dx or dy:
+                                obj.location.x += dx
+                                obj.location.y += dy
+                                bpy.context.view_layer.update()
+                                after,current = collect()
+                                a = current[child][1]
+                            delta = support_offset(a.points,b.points,b.triangles)
+                            obj.location.z += delta
+                            measurement = {"upper":child,"lower":parent,"delta_z":delta}
                     except ValueError as exc:
-                        raise Rejected("support_unsolved", f"{upper} / {lower}: {exc}") from exc
-                    if abs(delta) > rule["tolerance"] * .5:
-                        obj.location.z += delta
-                        bpy.context.view_layer.update()
-                        after,current = collect()
-                    completed.append({"operation":"solve_support","affected":[upper],
-                                      "measurement":{"upper":upper,"lower":lower,"delta_z":delta}})
-                    pending.remove(rule)
+                        raise Rejected("placement_unsolved", f"{child} / {parent}: {exc}") from exc
+                    bpy.context.view_layer.update()
+                    after,current = collect()
+                    completed.append({"operation":"solve_"+kind,"affected":[child],"measurement":measurement})
+                    pending.remove((kind,rule,child,parent))
             changes = enforce(before, after, previous, current, constraints, affected)
             if affected and not changes:
                 raise Rejected("no_change", "Batch did not produce a measured change")

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src.construction_actions import ObjectNames, parse_action, summarize_batch
-from src.construction_plan import PLAN, ConstructionPlan
+from src.construction_plan import BLUEPRINT_PLAN, ConstructionPlan
 from src.construction_resources import ResourceMonitor
 from src.construction_review import parse_review, render_review, review_prompt
 from src.reference_space import ReferenceSpace
@@ -144,6 +144,7 @@ def run(args):
     rejections = {}
     reviews = []
     automatic_attempted = set()
+    automatic_accepted = set()
     model_turns = 0
     planning_failures = 0
     last_rejected_plan = None
@@ -284,16 +285,16 @@ def run(args):
                                 "closed outward manifold component certified before saving. "
                                 "Use arrays of names for closed and material. Empty objects are allowed "
                                 "only for an assembly check with dependencies or measured contact. "
-                                "Include build:[{op,params},...] of 1..4 complete mathematical operations per task whenever possible. "
+                                "REQUIRED build:[{op,params},...] of 1..4 complete operations for every task introducing new objects; each new name must be created exactly once. Split larger tasks. For edit-only or assembly checks build may be []. "
                                 "The host executes these without asking you again. Use create/mesh with rgba to combine creation and coloring. "
                                 "Prefer profile/sections or path/radii instead of raw face indices. "
                                 "For support, optional uv:[u,v] in 0..1 sets relative XY on the lower object footprint; "
                                 "the engine solves height from the actual surface. Do not guess support Z. "
                                 "Contact endpoints and support upper/lower MUST be exact names from task objects, NOT task IDs, labels, or invented names. "
                                 "Declare every referenced object in some task objects list; the host schedules valid forward contacts. "
-                                "Support means upper rests on lower; do not assign support to a freely floating object. "
+                                "Support means rests vertically on top, NEVER side connections or freely floating objects. For side connections use attachment:[{child:name,parent:name,anchor:[u,v,w],at:[u,v,w],tolerance:0.02,inset:0.01}]. Both anchors are normalized WORLD bounding-box coordinates in 0..1. at selects a parent surface region; anchor selects child connection end; the engine snaps them by translation, preserving rotation. Use e.g. at:[1,.5,.5] for a side halfway up; inset is optional world units into the parent. Contact alone does not move geometry. "
                                 "min_ratio is positive (e.g. 0.3 for a shallow slab, 2 for a tall column). "
-                                "Only add constraints that express the goal. Keep the plan compact; omit build only when the task needs further observation. "
+                                "Only add constraints that express the goal. Keep the plan compact. "
                                 "Do not issue execute before the plan is accepted.\n"
                             )
                             if last_rejected_plan is not None:
@@ -336,8 +337,9 @@ def run(args):
                                 try:
                                     raw = request_model(
                                         args.endpoint, args.model, prompt, images, timeout=tx.time_left(),
-                                        api_key=os.getenv("KEFDOMAIN_API_KEY"), max_tokens=max_tokens,
-                                        **({"schema": PLAN} if command and not direct and not plan else {}),
+                                        api_key=os.getenv("KEFDOMAIN_API_KEY"),
+                                        max_tokens=max(max_tokens,4096) if not direct and plan is None else max_tokens,
+                                        **({"schema": BLUEPRINT_PLAN} if command and not direct and not plan else {}),
                                     )
                                 finally:
                                     report["timings"]["model_seconds"].append(round(monotonic() - model_start, 3))
@@ -352,7 +354,7 @@ def run(args):
                             if plan is not None:
                                 raise ValueError("A construction plan already exists; follow the active task")
                             last_rejected_plan = item
-                            plan = ConstructionPlan(item, before)
+                            plan = ConstructionPlan(item, before, require_blueprints=True, existing=scene)
                             last_rejected_plan = None
                             tx.geometry_contracts = dict(plan.contracts)
                             feedback = {"status": "planned", "task": plan.active["id"],
@@ -433,7 +435,10 @@ def run(args):
                                     raise ValueError("Same batch already rejected at this revision: " +
                                                      rejections[fingerprint])
                                 tx.support_rules = list(plan.active.get("support", [])) if plan and plan.active else []
+                                tx.attachment_rules = list(plan.active.get("attachment", [])) if plan and plan.active else []
                                 feedback = summarize_batch(tx.execute(proposal, reference))
+                                if auto_build is not None and feedback["status"] == "accepted" and tx.revision != before:
+                                    automatic_accepted.add(plan.active["id"])
                                 if feedback["status"] == "rejected":
                                     rejections[fingerprint] = feedback.get("detail", "rejected")[:350]
                     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, OSError,
@@ -492,6 +497,7 @@ def run(args):
         report["model_turns"] = model_turns
         report["planning_failures"] = planning_failures
         report["automatic_blueprint_tasks"] = sorted(automatic_attempted)
+        report["automatic_blueprint_accepted"] = sorted(automatic_accepted)
         report["geometry_state"] = ("milestones_verified" if plan and plan.active is None
                                     else "intermediate_unverified")
         if monitor:

@@ -11,7 +11,7 @@ TASK = record({
     "objects": array(ID, 0, 12),
     "strategy": enum("primitive", "mesh", "implicit_mesh", "edit", "mixed"),
 }, {
-    "build": DECISION_SCHEMA["properties"]["operations"],
+    "build": {**DECISION_SCHEMA["properties"]["operations"], "minItems": 0},
     "after": array(ID, 0, 8),
     "parent": ID,
     "geometry": array(record({"object": ID, "kind": enum("solid", "surface")}), 0, 12),
@@ -22,11 +22,18 @@ TASK = record({
     "support": array(record({"upper": ID, "lower": ID, "tolerance": number(.000001, 1),
                               "max_overlap": number(0, 10000)},
                              {"uv": array(number(0, 1), 2, 2)}), 0, 12),
+    "attachment": array(record({"child": ID, "parent": ID,
+                                "anchor": array(number(0, 1), 3, 3),
+                                "at": array(number(0, 1), 3, 3),
+                                "tolerance": number(.000001, 1)},
+                               {"inset": number(0, 100)}), 0, 12),
     "contact": array(record({"objects": array(ID, 2, 2),
                              "tolerance": number(0.000001, 1)}), 0, 8),
 })
 PLAN = record({"action": enum("plan"), "revision": integer(0, 100),
                "tasks": array(TASK, 1, 16)})
+BLUEPRINT_PLAN = deepcopy(PLAN)
+BLUEPRINT_PLAN["properties"]["tasks"]["items"]["required"].append("build")
 VERIFY = record({"action": enum("verify"), "revision": integer(0, 100), "task": ID})
 CREATES = {"create", "mesh", "implicit_mesh", "duplicate"}
 
@@ -82,6 +89,7 @@ def schedule_relationships(tasks):
 
     contacts = []
     supports = []
+    attachments = []
     for task in tasks:
         name = task["id"]
         for relation in task.pop("contact", []):
@@ -98,6 +106,18 @@ def schedule_relationships(tasks):
             if prerequisite != target:
                 dependencies[target].add(prerequisite)
             supports.append((target,rule))
+
+        for rule in task.pop("attachment", []):
+            child,parent = (resolve_endpoint(rule[k],name) for k in ("child","parent"))
+            endpoints(child,parent,"attachment",name)
+            rule.update(child=child,parent=parent)
+            target = name if child in task["objects"] else owner[child]
+            prerequisite = owner[parent]
+            if prerequisite != target:
+                dependencies[target].add(prerequisite)
+            attachments.append((target,rule))
+            if target != name:
+                moves.append({"kind":"attachment","from":name,"to":target,"objects":[child,parent]})
 
     # A support-induced reorder must not put a blueprint ahead of its source.
     for task in tasks:
@@ -135,19 +155,44 @@ def schedule_relationships(tasks):
         rows = by_id[target].setdefault("support", [])
         if rule not in rows:
             rows.append(rule)
+    for target,rule in attachments:
+        rows = by_id[target].setdefault("attachment", [])
+        if rule not in rows:
+            rows.append(rule)
     for task in ordered:
-        if len(task.get("contact", [])) > 8 or len(task.get("support", [])) > 12:
+        targets = [r["upper"] for r in task.get("support", [])] + [r["child"] for r in task.get("attachment", [])]
+        if len(set(targets)) != len(targets):
+            raise ValueError(f"{task['id']}: one automatic placement relationship per object; use contact for additional checks")
+        edges = {r["upper"]:r["lower"] for r in task.get("support", [])}
+        edges.update({r["child"]:r["parent"] for r in task.get("attachment", [])})
+        for child in edges:
+            seen = set()
+            while child in edges:
+                if child in seen:
+                    raise ValueError(f"{task['id']}: placement dependency cycle")
+                seen.add(child)
+                child = edges[child]
+        if (len(task.get("contact", [])) > 8 or len(task.get("support", [])) > 12
+                or len(task.get("attachment", [])) > 12):
             raise ValueError(f"{task['id']}: too many compiled relationships for one milestone")
     return ordered,moves
 
 
+def measured_contact(world,a,b,tolerance):
+    result = world.contact(a,b,pair_budget=4000,tolerance=tolerance)
+    if result["status"] == "unknown":
+        result = world.contact(a,b,pair_budget=250000,tolerance=tolerance)
+    return result
+
+
 class ConstructionPlan:
-    def __init__(self, proposal, revision):
-        validate(proposal, PLAN)
+    def __init__(self, proposal, revision, *, require_blueprints=False, existing=()):
+        validate(proposal, BLUEPRINT_PLAN if require_blueprints else PLAN)
         if proposal["revision"] != revision:
             raise ValueError(f"Plan revision must be {revision}")
         self.tasks, self.relationship_moves = schedule_relationships(deepcopy(proposal["tasks"]))
         earlier, objects = set(), set()
+        available = set(existing)
         self.contracts = {}
         for task in self.tasks:
             name = task["id"]
@@ -189,6 +234,19 @@ class ConstructionPlan:
             for rule in task.get("support", []):
                 if rule["upper"] == rule["lower"] or {rule["upper"], rule["lower"]} - objects:
                     raise ValueError(f"{name}: support requires distinct known objects")
+            for rule in task.get("attachment", []):
+                if rule["child"] not in parts or {rule["child"],rule["parent"]} - objects:
+                    raise ValueError(f"{name}: attachment requires a writable child and known parent")
+            if require_blueprints:
+                new = set(parts) - available
+                creates = [step["params"].get("id") for step in task.get("build", [])
+                           if step["op"] in CREATES]
+                if any(not isinstance(v,str) for v in creates):
+                    raise ValueError(f"{name}: each create requires an object id")
+                if len(creates) != len(set(creates)) or set(creates) != new:
+                    raise ValueError(f"{name}: build must create every new declared object exactly once; "
+                                     f"missing={sorted(new-set(creates))}; unexpected={sorted(set(creates)-new)}")
+                available.update(parts)
             if task.get("build"):
                 proposal = decision(json.dumps({"action":"execute", "revision":revision,
                     "reason":"Validate planned spatial construction", "operations":task["build"]}), revision)
@@ -307,17 +365,32 @@ class ConstructionPlan:
             if offset > rule["max_overlap"] + tol or offset < -tol:
                 failures.append(f"{upper} / {lower}: required local vertical correction {offset:.6g}")
                 continue
-            result = world.contact(ids[upper], ids[lower], pair_budget=4000, tolerance=tol)
+            result = measured_contact(world, ids[upper], ids[lower], tol)
             if result["status"] != "surface_contact":
                 failures.append(f"{upper} / {lower}: support contact unconfirmed ({result['status']})")
+        for rule in task.get("attachment", []):
+            child,parent = rule["child"],rule["parent"]
+            if child not in ids or parent not in ids:
+                failures.append(f"{child} / {parent}: attachment geometry missing")
+                continue
+            from src.scene_mesh import TriangleMesh
+            from src.spatial_synthesis import attachment_delta
+            a,b = world.geometry(ids[child]), world.geometry(ids[parent])
+            delta = attachment_delta(a["vertices"],TriangleMesh(**b),rule)
+            tol = rule["tolerance"]
+            if sum(x*x for x in delta)**.5 > tol:
+                failures.append(f"{child} / {parent}: attachment anchor mismatch; correction={delta}")
+                continue
+            result = measured_contact(world,ids[child],ids[parent],tol)
+            if result["status"] != "surface_contact":
+                failures.append(f"{child} / {parent}: attachment contact unconfirmed ({result['status']})")
         if not failures and task.get("contact"):
             for relation in task["contact"]:
                 a, b = relation["objects"]
                 if a not in ids or b not in ids:
                     failures.append(f"{a} / {b}: missing object")
                     continue
-                result = world.contact(ids[a], ids[b], pair_budget=4000,
-                                       tolerance=relation["tolerance"])
+                result = measured_contact(world, ids[a], ids[b], relation["tolerance"])
                 if result["status"] != "surface_contact":
                     failures.append(f"{a} / {b}: contact unconfirmed ({result['status']})")
         return failures

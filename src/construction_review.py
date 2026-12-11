@@ -41,7 +41,7 @@ def review_prompt(goal, summaries, reference_count):
         "Assess silhouette, placement, proportions, materials, style, and visible finish. "
         "Return exactly one JSON object with action 'review', verdict 'pass', 'revise', "
         "or 'uncertain', reason, and objects (native names of parts needing repair, or []). "
-        "Identify visible defects precisely. Compare colors against the measured assigned colors "
+        "A recognizable object is not sufficient for pass. Reject obvious proportion defects, missing requested detail, exposed disconnected ends, primitive-looking masses inconsistent with the goal, and unconvincing assembly. A previous milestone pass does not establish visual quality. If views are insufficient return uncertain. Identify visible defects precisely. Compare colors against the measured assigned colors "
         "and distinguish a shadow or occlusion from an incorrect material assignment. "
         "Do not infer hidden geometry from these views.\n"
         f"User goal: {goal}\nMeasured scene: {json.dumps(summaries, ensure_ascii=True)}"

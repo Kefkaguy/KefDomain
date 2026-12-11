@@ -41,6 +41,7 @@ class Transactions:
         self.revision = 0
         self.geometry_contracts = {}
         self.support_rules = []
+        self.attachment_rules = []
         self.export_snapshot = False
         self.timings = []
 
@@ -200,7 +201,8 @@ class Transactions:
                     return {**failure(exc.code, str(exc)), "operation_index": index}
         return self.worker({"mode": "apply", "decision": proposal, "revision": self.revision,
                             "geometry_contracts": self.geometry_contracts,
-                            "support_rules": self.support_rules},
+                            "support_rules": self.support_rules,
+                            "attachment_rules": self.attachment_rules},
                            self.accepted["file"])
 
     def ground(self, points):
