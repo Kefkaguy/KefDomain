@@ -105,7 +105,29 @@ def test_closed_positive_volume_self_intersecting_mesh_is_rejected():
     mesh = TriangleMesh(vertices, triangles)
     assert mesh.closed_oriented and mesh.oriented_volume > 0
     report = certify_mesh(mesh)
-    assert report["status"] == "invalid" and report["intersection_triangles"] == [5, 6]
+    assert report["status"] == "invalid"
+    assert not report["solid_validity_certified"]
+    assert not report["self_intersection_certified_absent"]
+
+    # Broad-phase traversal may discover a different invalid pair first.
+    # Verify the reported witness, not its incidental position in the search.
+    from fractions import Fraction
+
+    exact = [tuple(Fraction(v) for v in point) for point in vertices]
+
+    def invalid_pair(i, j):
+        first = [exact[k] for k in triangles[i]]
+        second = [exact[k] for k in triangles[j]]
+        shared = [exact[k] for k in sorted(set(triangles[i]) & set(triangles[j]))]
+        points = _intersection_points(first, second)
+        return any(not _in_shared_simplex(point, shared) for point in points)
+
+    i, j = report["intersection_triangles"]
+    assert 0 <= i < j < len(triangles)
+    assert invalid_pair(i, j)
+    # Both the historical witness and the sweep's witness are genuine defects.
+    assert invalid_pair(5, 6)
+    assert invalid_pair(5, 9)
 
 
 def test_workspace_distinguishes_legacy_intermediate_and_hash_bound_milestones(tmp_path):
