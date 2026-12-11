@@ -1,6 +1,46 @@
 const byId = id => document.getElementById(id);
 const canvas = byId("view");
 const ctx = canvas.getContext("2d");
+const depthCanvas = document.createElement("canvas");
+const gl = depthCanvas.getContext("webgl", { alpha: true, antialias: true, preserveDrawingBuffer: true });
+let depthProgram = null;
+let depthBuffer = null;
+function depthRender(triangles, width, height, radius) {
+  if (!gl || gl.isContextLost() || !width || !height) return false;
+  try {
+    if (!depthProgram) {
+      const shader = (type, source) => {
+        const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+        return s;
+      };
+      const v = shader(gl.VERTEX_SHADER, 'attribute vec3 position; attribute vec3 color; varying vec3 shade; void main(){gl_Position=vec4(position,1.0);shade=color;}');
+      const f = shader(gl.FRAGMENT_SHADER, 'precision mediump float; varying vec3 shade; void main(){gl_FragColor=vec4(shade,1.0);}');
+      const program = gl.createProgram(); gl.attachShader(program,v); gl.attachShader(program,f); gl.linkProgram(program);
+      if (!gl.getProgramParameter(program,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+      gl.deleteShader(v); gl.deleteShader(f); depthProgram = program; depthBuffer = gl.createBuffer();
+    }
+    depthCanvas.width = canvas.width; depthCanvas.height = canvas.height;
+    gl.viewport(0,0,depthCanvas.width,depthCanvas.height); gl.clearColor(0,0,0,0);
+    gl.clearDepth(1); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.useProgram(depthProgram);
+    const vertices = new Float32Array(triangles.length * 18);
+    let i = 0;
+    for (const t of triangles) for (const p of [t.a,t.b,t.c]) {
+      vertices[i++] = 2*p[0]/width-1; vertices[i++] = 1-2*p[1]/height;
+      vertices[i++] = p[2]/radius;
+      for (const c of t.rgb) vertices[i++] = c/255;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER,depthBuffer); gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.DYNAMIC_DRAW);
+    for (const [name,offset] of [["position",0],["color",12]]) {
+      const location = gl.getAttribLocation(depthProgram,name);
+      gl.enableVertexAttribArray(location); gl.vertexAttribPointer(location,3,gl.FLOAT,false,24,offset);
+    }
+    gl.drawArrays(gl.TRIANGLES,0,triangles.length*3);
+    ctx.drawImage(depthCanvas,0,0,width,height); canvas.title = "Depth-tested WebGL view";
+    return true;
+  } catch (error) { console.warn("WebGL viewport unavailable", error); return false; }
+}
 const selection = byId("objects");
 let viewport = { yaw: .6, pitch: .5, zoom: 1 };
 let meshes = [];
@@ -68,9 +108,13 @@ function draw() {
       triangles.push({ a, b, c, depth: (a[2] + b[2] + c[2]) / 3, rgb, selected: mesh.id === selection.value });
     }
   }
-  triangles.sort((a, b) => b.depth - a.depth);
   const wire = byId("wire").checked;
-  for (const { a, b, c, rgb, selected } of triangles) {
+  const rendered = !wire && depthRender(triangles, width, height, radius);
+  if (!rendered) {
+    canvas.title = wire ? "Wireframe" : "Approximate Canvas fallback; use Blender for exact occlusion";
+    triangles.sort((a, b) => b.depth - a.depth);
+  }
+  for (const { a, b, c, rgb, selected } of rendered ? [] : triangles) {
     ctx.beginPath();
     ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.lineTo(c[0], c[1]); ctx.closePath();
     if (!wire) {
