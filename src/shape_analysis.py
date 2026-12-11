@@ -1,5 +1,5 @@
 """Measured topology, primitive fits, reflection tests and section-graph hypotheses."""
-from collections import defaultdict, Counter
+from collections import Counter, defaultdict
 from math import cos, dist, isfinite, pi, sqrt
 
 from src.scene_mesh import add, bounds, closest, cross, dot, length, mul, sub, xyz
@@ -271,35 +271,81 @@ def _gap_bounds(a, b):
     return sqrt(sum(max(x-v, u-y, 0.)**2 for x, y, u, v in zip(*a, *b)))
 
 
+def _contact_tree(mesh):
+    """A query-local BVH, also usable when mesh nearest queries use the C++ backend."""
+    nodes = []
+    def build(ids):
+        bb = bounds(point for i in ids for point in mesh.boxes[i])
+        index = len(nodes)
+        nodes.append(None)
+        if len(ids) <= 4:
+            nodes[index] = (bb, None, None, ids)
+        else:
+            axis = max(range(3), key=lambda k: bb[1][k] - bb[0][k])
+            ordered = sorted(ids, key=lambda i: (mesh.boxes[i][0][axis] + mesh.boxes[i][1][axis], i))
+            middle = len(ordered) // 2
+            left, right = build(ordered[:middle]), build(ordered[middle:])
+            nodes[index] = (bb, left, right, ())
+        return index
+    build(tuple(range(len(mesh.triangles))))
+    return nodes
+
+
 def contact(first, second, pair_budget=100000, tolerance=1e-6):
-    """Bounded triangle surface-gap calculation; does not certify solid collision."""
+    """Symmetric best-first BVH surface-distance search with explicit work bounds."""
+    from heapq import heappop, heappush
+
     if type(pair_budget) is not int or not 1 <= pair_budget <= 250000 or not isfinite(tolerance) or tolerance <= 0:
         raise ValueError("Invalid contact budget")
-    lower = _gap_bounds(first.bounds, second.bounds)
+    # Canonical geometry ordering makes both argument orders take the same search path.
+    def order(mesh):
+        return mesh.bounds, len(mesh.triangles), mesh.vertices, mesh.triangles
+    swapped = order(first) > order(second)
+    if swapped:
+        first, second = second, first
+    a_nodes, b_nodes = _contact_tree(first), _contact_tree(second)
     best = second.nearest(first.vertices[first.triangles[0][0]])["distance"]
-    visited = 0
-    complete = True
-    for i, a in enumerate(first.triangles):
-        for j, b in enumerate(second.triangles):
-            if best == 0:
-                break
-            if visited == pair_budget:
-                complete = False
-                break
-            visited += 1
-            if _gap_bounds(first.boxes[i], second.boxes[j]) >= best:
-                continue
-            best = min(best, _triangle_gap(tuple(first.vertices[k] for k in a), tuple(second.vertices[k] for k in b)))
-        if best == 0 or not complete:
+    queue = [(_gap_bounds(first.bounds, second.bounds), 0, 0, 0)]
+    visited = expanded = 0
+    node_budget = max(1024, pair_budget * 32)
+    while queue and best > 0:
+        lower, kind, i, j = queue[0]
+        if lower >= best:
+            queue.clear()
             break
-    if complete:
-        lower = best
+        if visited >= pair_budget or expanded >= node_budget:
+            break
+        heappop(queue)
+        expanded += 1
+        if kind == 1:
+            visited += 1
+            best = min(best, _triangle_gap(tuple(first.vertices[k] for k in first.triangles[i]),
+                                          tuple(second.vertices[k] for k in second.triangles[j])))
+            continue
+        a, al, ar, ai = a_nodes[i]
+        b, bl, br, bi = b_nodes[j]
+        if al is None and bl is None:
+            for x in ai:
+                for y in bi:
+                    gap = _gap_bounds(first.boxes[x], second.boxes[y])
+                    if gap < best:
+                        heappush(queue, (gap, 1, x, y))
+        elif bl is None or (al is not None and dist(*a) >= dist(*b)):
+            for child in (al, ar):
+                heappush(queue, (_gap_bounds(a_nodes[child][0], b), 0, child, j))
+        else:
+            for child in (bl, br):
+                heappush(queue, (_gap_bounds(a, b_nodes[child][0]), 0, i, child))
+    complete = best == 0 or not queue or queue[0][0] >= best
+    lower = best if complete else min(best, queue[0][0])
     status = "surface_contact" if best <= tolerance else "separated_surfaces" if lower > tolerance else "unknown"
     containment = []
     if status == "separated_surfaces":
         for a, b in ((first, second), (second, first)):
-            p = a.vertices[a.triangles[0][0]]
-            containment.append(b.occupancy(p, b.nearest(p)["distance"]))
+            point = a.vertices[a.triangles[0][0]]
+            containment.append(b.occupancy(point, b.nearest(point)["distance"]))
+        if swapped:
+            containment.reverse()
     return {"surface_gap": best if complete else None, "lower_bound": lower, "upper_bound": best,
-            "status": status, "pairs_visited": visited, "complete": complete,
+            "status": status, "pairs_visited": visited, "nodes_visited": expanded, "complete": complete,
             "containment_sample_estimates": containment, "solid_collision_certified": False}

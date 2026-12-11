@@ -403,6 +403,25 @@ def apply(step):
         if material:
             replacement.materials.append(material)
         obj.data = replacement
+    elif op == "attach_path":
+        from src.spatial_synthesis import path_position
+
+        static_transform(obj)
+        source = object_by_id(p["surface"])
+        if source == obj:
+            raise Rejected("same_object", "Path attachment requires distinct objects")
+        destination = source.matrix_world @ Vector(path_position(p["path"], p["at"]))
+        direction = Vector(p["direction"])
+        up = obj.matrix_world.to_3x3() @ Vector(p["up"])
+        if not direction.length or not up.length:
+            raise Rejected("invalid_direction", "Attachment axes must be nonzero")
+        correction = up.normalized().rotation_difference(direction.normalized())
+        location, rotation, scale = obj.matrix_world.decompose()
+        matrix = Matrix.LocRotScale(location, correction @ rotation, scale)
+        matrix.translation += destination - matrix @ Vector(p["anchor"])
+        obj.matrix_world = matrix
+        bpy.context.view_layer.update()
+        return {"affected": [name], "measurement": {"point": list(destination), "at": p["at"]}}
     elif op == "attach":
         if name == p["surface"]:
             raise Rejected("same_object", "Target and surface must differ")

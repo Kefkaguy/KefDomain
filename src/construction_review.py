@@ -4,11 +4,14 @@ import json
 import subprocess
 
 from src.construction_actions import parse_action
-from src.spatial_registry import ID, array, enum, record, validate
+from src.spatial_registry import ID, array, enum, integer, record, validate
 
 REVIEW = record({"action": enum("review"), "verdict": enum("pass", "revise", "uncertain"),
                  "reason": {"type": "string", "minLength": 1, "maxLength": 600},
-                 "objects": array(ID, 0, 12)})
+                 "objects": array(ID, 0, 12)}, {
+    "quality": record({key: integer(0, 10) for key in (
+        "silhouette", "structure", "proportions", "materials", "goal_fidelity")}),
+})
 
 
 def render_review(tx, root, index):
@@ -42,17 +45,26 @@ def review_prompt(goal, summaries, reference_count):
         "Return exactly one JSON object with action 'review', verdict 'pass', 'revise', "
         "or 'uncertain', reason, and objects (native names of parts needing repair, or []). "
         "Identify visible defects precisely. Compare colors against the measured assigned colors "
+        "Include quality scores (integers 0..10) for silhouette, structure, proportions, materials, "
+        "and goal_fidelity. A pass requires every score at least 7. Recognizability alone is not success. "
+        "Look for disconnected or protruding parts, mechanically repeated volumes, unintentional "
+        "symmetry, abrupt thickness changes, and missing detail relative to the requested style. "
+        "Request specific repairs on named objects. If views cannot establish quality, use uncertain. "
         "and distinguish a shadow or occlusion from an incorrect material assignment. "
         "Do not infer hidden geometry from these views.\n"
         f"User goal: {goal}\nMeasured scene: {json.dumps(summaries, ensure_ascii=True)}"
     )
 
 
-def parse_review(raw, names):
+def parse_review(raw, names, *, require_quality=False):
     result = parse_action(raw)
     validate(result, REVIEW)
     if set(result["objects"]) - set(names):
         raise ValueError("Reviewer named an unknown object")
     if result["verdict"] == "pass" and result["objects"]:
         raise ValueError("A passing review cannot request repairs")
+    if result["verdict"] == "pass" and require_quality and (
+        not result.get("quality") or min(result["quality"].values()) < 7
+    ):
+        raise ValueError("Passing visual review requires explicit quality scores of at least 7 in every category")
     return result

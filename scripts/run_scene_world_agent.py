@@ -4,10 +4,10 @@ import base64
 import json
 import os
 import subprocess
-from time import monotonic
 import sys
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
+from time import monotonic, time
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -136,6 +136,7 @@ def run(args):
                       worker_seconds=args.worker_seconds, executions=args.worker_calls)
     tx.export_snapshot = True
     report = {"status": "running", "goal": args.goal, "attempts": [], "syncs": 0,
+              "started_at": time(), "elapsed_seconds": 0, "phase": "preparing",
               "timings": {"model_seconds": [], "sync_seconds": [], "review_seconds": []}}
     database = output / "scene-space.sqlite3"
     reference, evidence = None, None
@@ -198,6 +199,7 @@ def run(args):
         report["timings"]["sync_seconds"].append(round(monotonic() - sync_start, 3))
         report["syncs"] += 1
         if plan:
+            plan.require_blueprints(tx.accepted["result"]["scene"]["objects"])
             tx.geometry_contracts = dict(plan.contracts)
             write_json(output / "construction-plan.json", plan.snapshot())
         with SceneWorld(database, max_page_bytes=getattr(args, "page_mib", 32) * 1024**2) as world:
@@ -215,6 +217,10 @@ def run(args):
                 # Automatic blueprint batches and final review do not consume a model turn.
                 # At most 16 distinct tasks can supply one automatic batch each.
                 for turn in range(args.turns + 20):
+                    turn_started = monotonic()
+                    report["phase"] = "planning" if plan is None and not direct else "building"
+                    report["elapsed_seconds"] = args.seconds - tx.time_left()
+                    write_json(output / "v2-report.json", report)
                     auto_finish = plan is not None and plan.active is None
                     auto_build = plan.automatic_proposal(tx.revision, automatic_attempted) if plan else None
                     if model_turns >= args.turns and not auto_finish and auto_build is None:
@@ -284,7 +290,7 @@ def run(args):
                                 "closed outward manifold component certified before saving. "
                                 "Use arrays of names for closed and material. Empty objects are allowed "
                                 "only for an assembly check with dependencies or measured contact. "
-                                "Include build:[{op,params},...] of 1..4 complete mathematical operations per task whenever possible. "
+                                "Include build:[{op,params},...] of 1..4 complete mathematical operations for every task creating geometry. "
                                 "The host executes these without asking you again. Use create/mesh with rgba to combine creation and coloring. "
                                 "Prefer profile/sections or path/radii instead of raw face indices. "
                                 "For support, optional uv:[u,v] in 0..1 sets relative XY on the lower object footprint; "
@@ -293,7 +299,13 @@ def run(args):
                                 "Declare every referenced object in some task objects list; the host schedules valid forward contacts. "
                                 "Support means upper rests on lower; do not assign support to a freely floating object. "
                                 "min_ratio is positive (e.g. 0.3 for a shallow slab, 2 for a tall column). "
-                                "Only add constraints that express the goal. Keep the plan compact; omit build only when the task needs further observation. "
+                                "Every new object MUST have a build blueprint, including materials. Split large tasks. "
+                                "Use attachment:[{object:name,to:parent,path:[[local XYZ],...],at:0..1,"
+                                "anchor:[local XYZ],up:[local axis],direction:[world axis],tolerance:number}] "
+                                "for parts attached along a parent path. Support is ONLY for resting on top. "
+                                "Path coordinates are in the parent's local frame and at is normalized arc length. "
+                                "Use varied path curvature, taper and volume distributions appropriate to the goal; "
+                                "avoid repeated primitive stacks when the reference calls for an organic silhouette. "
                                 "Do not issue execute before the plan is accepted.\n"
                             )
                             if last_rejected_plan is not None:
@@ -306,6 +318,8 @@ def run(args):
                                 "A successful geometry edit automatically checks the active task. "
                                 "Use {action:'verify',revision,task:'task ID'} to check it without editing. "
                                 "Use the latest active task. The host automatically starts review after all tasks. "
+                                "Use {action:'blueprint',revision,task:'active ID',build:[{op,params},...]} "
+                                "to replace a failed construction blueprint. "
                                 "Use recalculate_normals to fix only face orientation. repair_mesh can remove "
                                 "unused vertices and fill simple holes with fill_holes=true. Ambiguous "
                                 "nonmanifold topology needs replace_mesh under the existing name. "
@@ -352,11 +366,17 @@ def run(args):
                             if plan is not None:
                                 raise ValueError("A construction plan already exists; follow the active task")
                             last_rejected_plan = item
-                            plan = ConstructionPlan(item, before)
+                            proposed_plan = ConstructionPlan(item, before)
+                            proposed_plan.require_blueprints(scene)
+                            plan = proposed_plan
                             last_rejected_plan = None
                             tx.geometry_contracts = dict(plan.contracts)
                             feedback = {"status": "planned", "task": plan.active["id"],
                                         "relationship_moves": plan.relationship_moves}
+                        elif action == "blueprint" and plan:
+                            plan.update_blueprint(item, before)
+                            automatic_attempted.discard(plan.active["id"])
+                            feedback = {"status": "blueprint_updated", "task": plan.active["id"]}
                         elif action == "verify" and plan:
                             feedback = plan.verify(item, before, scene, world)
                         elif action == "query":
@@ -395,6 +415,9 @@ def run(args):
                                                   terminal_decision=proposal)
                                     break
                                 review_start = monotonic()
+                                report["phase"] = "reviewing"
+                                report["elapsed_seconds"] = args.seconds - tx.time_left()
+                                write_json(output / "v2-report.json", report)
                                 review_image = render_review(tx, ROOT, len(reviews) + 1)
                                 review_endpoint = getattr(args, "review_endpoint", None)
                                 try:
@@ -408,7 +431,7 @@ def run(args):
                                         max_tokens=max_tokens, reviewer=True,
                                     )
                                     (review_image.parent / "response.json").write_text(review_raw, encoding="utf-8")
-                                    review = parse_review(review_raw, names.persistent)
+                                    review = parse_review(review_raw, names.persistent, require_quality=True)
                                 except (ValueError, KeyError, TypeError, OSError) as exc:
                                     review = {"verdict": "uncertain", "objects": [], "reason": str(exc)[:600]}
                                 report["timings"]["review_seconds"].append(round(monotonic() - review_start, 3))
@@ -427,13 +450,22 @@ def run(args):
                             else:
                                 if plan:
                                     plan.check_scope(proposal)
+                                    if any(step["op"] in {"create","mesh","duplicate","implicit_mesh"}
+                                           and step["params"]["id"] not in scene
+                                           for step in proposal.get("operations", [])) and auto_build is None:
+                                        raise ValueError("New geometry must execute through a blueprint. "
+                                            "Return action=blueprint, revision, task and build operations.")
                                 fingerprint = json.dumps({k: v for k, v in proposal.items() if k != "reason"},
                                                          sort_keys=True)
                                 if fingerprint in rejections:
                                     raise ValueError("Same batch already rejected at this revision: " +
                                                      rejections[fingerprint])
                                 tx.support_rules = list(plan.active.get("support", [])) if plan and plan.active else []
+                                tx.attachment_rules = list(plan.active.get("attachment", [])) if plan and plan.active else []
+                                tx.alignment_rules = list(plan.active.get("alignment", [])) if plan and plan.active else []
                                 feedback = summarize_batch(tx.execute(proposal, reference))
+                                if plan and tx.revision != before:
+                                    plan.record_accepted(proposal, tx.revision)
                                 if feedback["status"] == "rejected":
                                     rejections[fingerprint] = feedback.get("detail", "rejected")[:350]
                     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, OSError,
@@ -466,7 +498,9 @@ def run(args):
                             "state": "milestones_verified" if plan.active is None else "construction_in_progress",
                             "checkpoint_sha256": tx.accepted["sha256"],
                         })
+                    report["elapsed_seconds"] = args.seconds - tx.time_left()
                     report["attempts"].append({"turn": turn, "action": action, "revision": tx.revision,
+                                               "duration_seconds": monotonic() - turn_started,
                                                "source": "host" if auto_finish or auto_build is not None else "model",
                                                "feedback": bounded(feedback)})
                     write_json(output / "v2-report.json", report)
@@ -488,6 +522,8 @@ def run(args):
         report["accepted_revision"] = tx.revision
         report["budget"] = tx.budget()
         report["reviews"] = reviews
+        report["elapsed_seconds"] = args.seconds - tx.time_left()
+        report["phase"] = "finished"
         report["timings"]["workers"] = tx.timings
         report["model_turns"] = model_turns
         report["planning_failures"] = planning_failures

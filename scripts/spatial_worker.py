@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -201,7 +201,46 @@ def execute(job, directory):
             # Resolve declared support relationships on the evaluated spatial geometry
             # before saving. Do not move objects outside the active mutation scope.
             from src.spatial_synthesis import footprint_shift, support_offset
+            for rule in job.get("alignment_rules", []):
+                if rule["object"] not in affected:
+                    continue
+                from src.spatial_blender import object_by_id, static_transform
+
+                name, axis = rule["object"], rule["axis"]
+                obj = object_by_id(name)
+                static_transform(obj)
+                low, high = after["objects"][name]["evaluated"]["bounds"]
+                extents = [b-a for a,b in zip(low, high)]
+                required = rule["min_ratio"] * max(extents[k] for k in range(3) if k != axis)
+                if extents[axis] < required:
+                    if extents[axis] <= 1e-9 or required / extents[axis] > 10000:
+                        raise Rejected("alignment_unsolved", "Extent constraint exceeds scaling budget")
+                    factors = [1., 1., 1., 1.]
+                    factors[axis] = required / extents[axis] * (1 + 1e-6)
+                    center = Vector([(a+b)/2 for a,b in zip(low, high)])
+                    obj.matrix_world = (Matrix.Translation(center) @ Matrix.Diagonal(factors)
+                                        @ Matrix.Translation(-center) @ obj.matrix_world)
+                    bpy.context.view_layer.update()
+                    after, current = collect()
+                    completed.append({"operation": "solve_alignment", "affected": [name],
+                                      "measurement": {"axis": axis, "scale": factors[axis]}})
+            attachments = [r for r in job.get("attachment_rules", []) if r["object"] in affected]
             pending = [r for r in job.get("support_rules", []) if r["upper"] in affected]
+            if {r["object"] for r in attachments} & {r["upper"] for r in pending}:
+                raise Rejected("relationship_conflict", "A part cannot use both support and attachment")
+            while attachments:
+                moving = {r["object"] for r in attachments}
+                ready = [r for r in attachments if r["to"] not in moving]
+                if not ready or len({r["object"] for r in ready}) != len(ready):
+                    raise Rejected("attachment_cycle", "Structural attachments must have one acyclic parent")
+                for rule in ready:
+                    params = {key: rule[key] for key in ("path", "at", "anchor", "up", "direction")}
+                    params.update(target=rule["object"], surface=rule["to"])
+                    result = apply({"op": "attach_path", "params": params})
+                    completed.append({"operation": "solve_attachment", **result})
+                    bpy.context.view_layer.update()
+                    after, current = collect()
+                    attachments.remove(rule)
             while pending:
                 moving = {r["upper"] for r in pending}
                 ready = [r for r in pending if r["lower"] not in moving]

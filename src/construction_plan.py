@@ -1,9 +1,19 @@
 """Dependency-ordered construction milestones and measured completion checks."""
 
-from copy import deepcopy
 import json
+from copy import deepcopy
 
-from src.spatial_registry import DECISION_SCHEMA, ID, array, decision, enum, integer, number, record, validate
+from src.spatial_registry import (
+    DECISION_SCHEMA,
+    ID,
+    array,
+    decision,
+    enum,
+    integer,
+    number,
+    record,
+    validate,
+)
 
 TASK = record({
     "id": ID,
@@ -19,6 +29,12 @@ TASK = record({
     "material": array(ID, 0, 12),
     "alignment": array(record({"object": ID, "axis": integer(0, 2),
                                 "min_ratio": number(.000001, 1000)}), 0, 12),
+    "attachment": array(record({
+        "object": ID, "to": ID, "path": array(array(number(), 3, 3), 2, 32),
+        "at": number(0, 1), "anchor": array(number(), 3, 3),
+        "up": array(number(), 3, 3), "direction": array(number(), 3, 3),
+        "tolerance": number(.000001, 1),
+    }), 0, 12),
     "support": array(record({"upper": ID, "lower": ID, "tolerance": number(.000001, 1),
                               "max_overlap": number(0, 10000)},
                              {"uv": array(number(0, 1), 2, 2)}), 0, 12),
@@ -98,7 +114,27 @@ def schedule_relationships(tasks):
             if prerequisite != target:
                 dependencies[target].add(prerequisite)
             supports.append((target,rule))
+        for rule in task.get("attachment", []):
+            upper, lower = (resolve_endpoint(rule[k], name) for k in ("object", "to"))
+            endpoints(upper, lower, "attachment", name)
+            if upper not in task["objects"]:
+                raise ValueError(f"{name}: attachment must move a declared task object")
+            if any(r["upper"] == upper for _, r in supports):
+                raise ValueError(f"{name}: choose structural attachment or resting support for {upper}")
+            rule.update(object=upper, to=lower)
+            from src.spatial_synthesis import path_position
 
+            path_position(rule["path"], rule["at"])
+            if not any(rule["up"]) or not any(rule["direction"]):
+                raise ValueError(f"{name}: attachment axes must be nonzero")
+            if owner[lower] != name:
+                dependencies[name].add(owner[lower])
+
+    attached = [r["object"] for task in tasks for r in task.get("attachment", [])]
+    if set(attached) & {r["upper"] for _, r in supports}:
+        raise ValueError("Choose structural attachment or resting support, never both for one object")
+    if len(attached) != len(set(attached)):
+        raise ValueError("Structural attachments require one parent rule per object")
     # A support-induced reorder must not put a blueprint ahead of its source.
     for task in tasks:
         name = task["id"]
@@ -122,6 +158,8 @@ def schedule_relationships(tasks):
         done.add(name)
         ordered.append(by_id[name])
     positions = {task["id"]: i for i,task in enumerate(ordered)}
+    for task in ordered:
+        task["after"] = sorted(dependencies[task["id"]], key=positions.get)
     for name,relation in contacts:
         a,b = relation["objects"]
         target = max((name,owner[a],owner[b]), key=positions.get)
@@ -204,6 +242,7 @@ class ConstructionPlan:
         self.repair_scopes = {}
         self.repair_revisions = {}
         self.last_diagnostics = {}
+        self.procedural_history = []
 
     @property
     def active(self):
@@ -215,7 +254,8 @@ class ConstructionPlan:
                 "geometry_contracts": self.contracts,
                 "active": active["id"] if active else None,
                 "active_objects": self.allowed(active) if active else [],
-                "relationship_moves": self.relationship_moves}
+                "relationship_moves": self.relationship_moves,
+                "procedural_history": self.procedural_history}
 
     def automatic_proposal(self, revision, attempted):
         task = self.active
@@ -228,9 +268,39 @@ class ConstructionPlan:
 
     def model_snapshot(self):
         state = self.snapshot()
+        state.pop("procedural_history", None)
         state["tasks"] = [{k:v for k,v in task.items() if k != "build"}
                           for task in self.tasks]
         return state
+
+    def record_accepted(self, proposal, revision):
+        """Keep exact accepted construction/repair parameters for replay and inspection."""
+        self.procedural_history.append({"revision": revision,
+            "task": self.active["id"] if self.active else None,
+            "operations": deepcopy(proposal["operations"])})
+
+    def require_blueprints(self, existing_names):
+        known = set(existing_names)
+        for task in self.tasks:
+            new = set(task["objects"]) - known
+            created = {step["params"]["id"] for step in task.get("build", [])
+                       if step["op"] in CREATES}
+            if new - created:
+                raise ValueError(f"{task['id']}: new geometry requires an executable build blueprint for "
+                                 + ", ".join(sorted(new - created)))
+            known.update(new)
+
+    def update_blueprint(self, item, revision):
+        schema = record({"action": enum("blueprint"), "revision": integer(0, 100),
+                         "task": ID, "build": DECISION_SCHEMA["properties"]["operations"]})
+        validate(item, schema)
+        if item["revision"] != revision or not self.active or item["task"] != self.active["id"]:
+            raise ValueError("Update only the active task at the current revision")
+        proposal = decision(json.dumps({"action": "execute", "revision": revision,
+                                       "reason": "Revised construction blueprint",
+                                       "operations": item["build"]}), revision)
+        self.check_scope(proposal)
+        self.active["build"] = deepcopy(item["build"])
 
     def allowed(self, task):
         return self.repair_scopes.get(task["id"], task["objects"])
@@ -279,6 +349,26 @@ class ConstructionPlan:
             size = [b-a for a,b in zip(*bounds)]
             if size[axis] < rule["min_ratio"] * max(size[k] for k in range(3) if k != axis):
                 failures.append(f"{name}: expected extent dominance along world axis {axis}; extents={size}")
+        for rule in task.get("attachment", []):
+            name, source = rule["object"], rule["to"]
+            if name not in scene or source not in scene:
+                failures.append(f"{name} / {source}: attachment geometry missing")
+                continue
+            from src.spatial_synthesis import path_position
+
+            def transform(matrix, point, vector=False):
+                return tuple(sum(matrix[i][j] * point[j] for j in range(3))
+                             + (0 if vector else matrix[i][3]) for i in range(3))
+            expected = transform(scene[source]["matrix"], path_position(rule["path"], rule["at"]))
+            actual = transform(scene[name]["matrix"], rule["anchor"])
+            from math import dist, sqrt
+            up = transform(scene[name]["matrix"], rule["up"], vector=True)
+            direction = rule["direction"]
+            norm = sqrt(sum(v*v for v in up) * sum(v*v for v in direction))
+            if dist(expected, actual) > rule["tolerance"] or norm == 0 or (
+                sum(a*b for a,b in zip(up,direction)) / norm < .9999
+            ):
+                failures.append(f"{name} / {source}: structural attachment anchor or direction differs")
         for rule in task.get("support", []):
             upper, lower = rule["upper"], rule["lower"]
             ub = scene.get(upper, {}).get("evaluated", {}).get("bounds")
@@ -307,7 +397,7 @@ class ConstructionPlan:
             if offset > rule["max_overlap"] + tol or offset < -tol:
                 failures.append(f"{upper} / {lower}: required local vertical correction {offset:.6g}")
                 continue
-            result = world.contact(ids[upper], ids[lower], pair_budget=4000, tolerance=tol)
+            result = world.verified_contact(ids[upper], ids[lower], tolerance=tol)
             if result["status"] != "surface_contact":
                 failures.append(f"{upper} / {lower}: support contact unconfirmed ({result['status']})")
         if not failures and task.get("contact"):
@@ -316,8 +406,7 @@ class ConstructionPlan:
                 if a not in ids or b not in ids:
                     failures.append(f"{a} / {b}: missing object")
                     continue
-                result = world.contact(ids[a], ids[b], pair_budget=4000,
-                                       tolerance=relation["tolerance"])
+                result = world.verified_contact(ids[a], ids[b], tolerance=relation["tolerance"])
                 if result["status"] != "surface_contact":
                     failures.append(f"{a} / {b}: contact unconfirmed ({result['status']})")
         return failures
@@ -356,7 +445,22 @@ class ConstructionPlan:
         return stale
 
     def reopen(self, tasks, targets=None, revision=-1):
-        for task_id in tasks:
+        affected = set(tasks)
+        changed = set(targets or [])
+        for task in self.tasks:
+            if task["id"] in affected:
+                changed.update(task["objects"] if targets is None else set(task["objects"]) & set(targets))
+        while True:
+            extra = {task["id"] for task in self.tasks if task["id"] not in affected and (
+                set(task.get("after", [])) & affected
+                or any(r["to"] in changed for r in task.get("attachment", []))
+                or any(r["lower"] in changed for r in task.get("support", []))
+            )}
+            if not extra:
+                break
+            affected.update(extra)
+            changed.update(name for task in self.tasks if task["id"] in extra for name in task["objects"])
+        for task_id in affected:
             self.completed.pop(task_id, None)
         if targets:
             for task in self.tasks:

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.scene_tools import SpatialTools
 from src.scene_world import SceneWorld
 from src.workspace_runs import WorkspaceRuns
+from src.workspace_telemetry import HardwareSampler, completion_estimate
 
 ASSETS = Path(__file__).with_name("scene_workspace")
 
@@ -27,6 +28,8 @@ def workspace_state(world, run_directory):
             return None
 
     report = read("v2-report.json")
+    plan = read("construction-plan.json")
+    timing = completion_estimate(report, plan)
     accepted = read("accepted.json")
     milestones = read("milestones.json")
     if report:
@@ -39,7 +42,7 @@ def workspace_state(world, run_directory):
                                 for key, action in revisions.items()]}
     return {"objects": world.objects(), "revision": world.scene_revision(),
             "report": report, "accepted_revision": accepted["revision"] if accepted else None,
-            "plan": read("construction-plan.json"), "resources": world.stats(),
+            "plan": plan, "resources": world.stats(), "timing": timing,
             "geometry_state": (milestones["state"] if milestones and accepted
                                and milestones.get("checkpoint_sha256") == accepted["checkpoint_sha256"]
                                else "intermediate_unverified"),
@@ -47,7 +50,7 @@ def workspace_state(world, run_directory):
                                          else "intermediate_unverified"}
 
 
-def handler(world, run_directory=None, runs=None, *, page_mib=0, stack=None):
+def handler(world, run_directory=None, runs=None, *, page_mib=0, stack=None, hardware=None):
     active_world = None
     active_directory = None
 
@@ -105,6 +108,7 @@ def handler(world, run_directory=None, runs=None, *, page_mib=0, stack=None):
                               content_type=mime + "; charset=utf-8")
                 elif parsed.path == "/api/workspace":
                     state = workspace_state(current_world, directory)
+                    state["hardware"] = hardware.latest if hardware else None
                     state["authoring"] = bool(runs)
                     state["run_id"] = active_directory.parent.name if active_directory else "source"
                     state["running"] = bool(runs and runs.process and runs.process.poll() is None)
@@ -166,9 +170,11 @@ def main():
         parser.error("Use either an owned local server or a configured endpoint and optional model")
     args.database.parent.mkdir(parents=True, exist_ok=True)
     with ExitStack() as stack:
+        hardware = stack.enter_context(HardwareSampler())
         world = stack.enter_context(SceneWorld(args.database, max_page_bytes=args.page_mib * 1024**2))
         runs = WorkspaceRuns(Path(__file__).resolve().parents[1], args) if args.runs else None
-        factory = handler(world, args.database.resolve().parent, runs, page_mib=args.page_mib, stack=stack)
+        factory = handler(world, args.database.resolve().parent, runs, page_mib=args.page_mib,
+                          stack=stack, hardware=hardware)
         with HTTPServer(("127.0.0.1", args.port), factory) as server:
             print(f"http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()

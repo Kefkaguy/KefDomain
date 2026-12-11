@@ -1,11 +1,13 @@
 # Constructive spatial intelligence
 
-The planner may now include an executable **build** blueprint in each task.
+The planner must include an executable **build** blueprint for every new object.
 A blueprint is validated against the operation registry and task scope before
 it is accepted. The host executes it once, without another inference call,
 and runs the existing geometry and milestone checks. If it fails, the active
-task remains available for model repair. Existing plans without build remain
-supported. Final visual review still runs when all tasks are complete.
+task remains available for model repair. Plans that only edit existing objects
+can omit build. New-object plans without it are rejected before execution.
+Use `action: blueprint`, `revision`, `task`, and `build` to correct a failed
+blueprint. Final visual review still runs when all tasks are complete.
 
 Use primitive dimensions and color (rgba), generic profile lofts, path/radii
 sweeps, and existing implicit field graphs. No object-specific generators.
@@ -38,6 +40,78 @@ The live model's ability to propose a good blueprint, semantic relationship
 coverage, arbitrary field optimization, scene aesthetics, complex support
 geometry, camera/lighting creation and runtime improvement remain separate
 acceptance gates. These are not claimed solved by the new implementation.
+
+## Structural attachment and repair
+
+Use resting `support` for a part standing on another surface. Use `attachment`
+for a part connected along a parent's structure:
+
+```json
+{"object":"Part","to":"Parent","path":[[0,0,-1],[0,0,1]],"at":0.35,
+ "anchor":[0,0,-0.5],"up":[0,0,1],"direction":[1,0,0.3],"tolerance":0.001}
+```
+
+`path` is parent-local; `at` is normalized arc length; `anchor` and `up` are
+target-local; `direction` is world-space. The worker rotates and translates
+the part before publication and the milestone checks the resulting anchor
+and direction. Rules need one acyclic parent per part. Combining attachment
+and support for the same part is rejected. An anchor match is a structural
+constraint, not a proof of watertight union or physical connectivity: declare
+surface contact separately when required.
+
+Explicit extent-ratio alignment constraints are solved by bounded world-axis
+scaling before attachment/support placement. These deterministic repairs only
+move objects in the active mutation scope. This is a limited constraint solver,
+not a general nonlinear optimizer. Repairing a parent reopens transitively
+dependent milestones. Exact accepted build and repair operations are saved in
+`construction-plan.json` under `procedural_history`; rejected operations never
+enter this history. Original loft sections, sweep paths/radii, implicit volume
+graphs and material parameters remain inspectable and independent of templates.
+
+Contact now uses a symmetric best-first dual BVH with certified distance bounds
+and a bounded revision-keyed result cache. Milestone checks automatically retry
+unknown measurements at 4k, 16k, 64k and 250k triangle-pair budgets before returning
+an unresolved check. This cannot turn unknown geometry into a proven contact.
+
+Visual passes now require explicit scores of at least 7/10 for silhouette,
+structure, proportions, materials and goal fidelity. Missing/low scores cannot
+produce a passing status. Scores remain model judgments, so a fresh real-model
+benchmark and human inspection are still needed to assess artistic improvement.
+
+## Workspace
+
+The local UI displays whole-system RAM and first-GPU NVIDIA VRAM readings.
+Install `.[telemetry]` for RAM sampling; GPU sampling requires `nvidia-smi`.
+Missing or stale readings are shown as unavailable/stale rather than zero usage.
+Sampling happens outside HTTP requests every two seconds. ETA uses observed
+milestone pace after at least two completions, shows a low-confidence range,
+and switches to recalculating if its range expires. It is not a promised finish
+time. Legacy reports without timing data cannot provide an estimate.
+
+Atmospheric motion respects reduced-motion preferences. Sound cues require
+the Sound button and can be muted at any time. No existing server or generation
+needs to be restarted to run a separate preview of the new assets.
+
+### Local verification of these fixes
+
+- Full suite: 327 passed with Blender 4.5, native geometry and OpenVDB enabled.
+- Blender integration: three structural anchors remain at distinct parent-path
+  heights; declared extent scaling is applied before attachment placement.
+- Scripted model/Blender integration: one plan builds two supported objects with
+  two automatic blueprints and one model request. This is deterministic test
+  evidence, not a real-model inference benchmark.
+- Synthetic Python contact benchmark: two intersecting extracted spheres with
+  4,464 triangles each confirm contact in both orders after three triangle-pair
+  checks at a 200-pair budget (about 0.16 seconds per direction locally).
+  The smaller 100-pair budget reaches its separate node-work limit and honestly
+  returns unknown in both directions.
+- Browser: desktop and 375px layouts, actual whole-system memory readings,
+  rendered WebGL geometry, ETA range/overdue states, and opt-in audio resume/mute
+  checked; no console errors or horizontal overflow observed.
+- Ruff passes for changed Python files; git diff whitespace checks pass.
+
+No new real-model tree quality or inference-speed improvement is claimed by
+these tests. The user's running workspace was not restarted or modified.
 
 ## Planning regression correction
 

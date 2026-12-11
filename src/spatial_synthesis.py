@@ -1,5 +1,23 @@
 """Deterministic spatial construction helpers; no object-specific semantics."""
-from math import isfinite
+import itertools
+from math import dist, isfinite
+
+
+def path_position(path, at):
+    """Interpolate by arc length along a local structural path."""
+    if (not isinstance(path, (list, tuple)) or not 2 <= len(path) <= 32
+            or not isfinite(at) or not 0 <= at <= 1
+            or any(len(p) != 3 or not all(isfinite(v) for v in p) for p in path)):
+        raise ValueError("Provide a finite structural path and a normalized position in 0..1")
+    lengths = [dist(a, b) for a, b in itertools.pairwise(path)]
+    if not all(length > 1e-9 for length in lengths):
+        raise ValueError("Structural path segments must have positive length")
+    distance = at * sum(lengths)
+    for index, length in enumerate(lengths):
+        if distance <= length or index == len(lengths) - 1:
+            fraction = min(1, distance / length)
+            return tuple(a + (b - a) * fraction for a, b in zip(path[index], path[index + 1]))
+        distance -= length
 
 
 def top_at(x, y, vertices, triangles):

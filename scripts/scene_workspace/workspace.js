@@ -48,6 +48,63 @@ let revision = null;
 let contracts = {};
 let overlay = null;
 let drag = null;
+let audio = null;
+let soundEnabled = false;
+let lastRunState = null;
+function cue(kind) {
+  if (!soundEnabled || !audio || audio.state !== "running") return;
+  const notes = { start: [220, 330], milestone: [440, 554], done: [330, 440, 660], error: [220, 165] }[kind];
+  notes.forEach((frequency, index) => {
+    const at = audio.currentTime + index * .12;
+    const oscillator = audio.createOscillator(), gain = audio.createGain();
+    oscillator.type = "sine"; oscillator.frequency.value = frequency;
+    gain.gain.setValueAtTime(0, at); gain.gain.linearRampToValueAtTime(.035, at + .02);
+    gain.gain.exponentialRampToValueAtTime(.0001, at + .32);
+    oscillator.connect(gain); gain.connect(audio.destination);
+    oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
+    oscillator.start(at); oscillator.stop(at + .34);
+  });
+}
+byId("sound").onclick = async () => {
+  try {
+    if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+    if (!soundEnabled) await audio.resume();
+    soundEnabled = !soundEnabled;
+    byId("sound").textContent = soundEnabled ? "Sound on" : "Sound off";
+    byId("sound").setAttribute("aria-pressed", String(soundEnabled));
+    if (soundEnabled) cue("milestone");
+    else await audio.suspend();
+  } catch { byId("sound").textContent = "Sound unavailable"; }
+};
+const duration = seconds => seconds == null ? "—" : seconds < 60 ? "< 1 min" : `${Math.ceil(seconds / 60)} min`;
+function telemetry(state) {
+  const hardware = state.hardware;
+  const stale = !hardware?.sampled_at || Date.now() / 1000 - hardware.sampled_at > 15;
+  for (const [id, memory] of [["ram", hardware?.ram], ["vram", hardware?.gpus?.[0]]]) {
+    byId(id).textContent = memory && !stale
+      ? `${(memory.used_bytes / 1024 ** 3).toFixed(1)} / ${(memory.total_bytes / 1024 ** 3).toFixed(1)} GB`
+      : stale && hardware?.sampled_at ? "Reading is stale" : "Unavailable";
+    byId(`${id}-meter`).value = memory && !stale ? memory.used_bytes / memory.total_bytes : 0;
+    byId(id).title = id === "vram" && hardware?.gpus?.length > 1 ? "First GPU · whole-system usage" : "Whole-system usage";
+  }
+  const timing = state.timing || {};
+  byId("eta").textContent = timing.status === "estimated"
+    ? `${duration(timing.range_seconds[0])} – ${duration(timing.range_seconds[1])}`
+    : timing.status === "finished" ? "Run ended" : timing.status === "overdue" ? "Recalculating estimate…"
+    : timing.status === "estimating" ? timing.phase === "reviewing" ? "Final visual review…" : "Learning this run’s pace…"
+    : "Ready when you are";
+  byId("eta").title = timing.status === "estimated" ? `Approximate finish: ${new Date(timing.finish_at * 1000).toLocaleTimeString()} · low confidence; task complexity varies` : "Estimates appear after two verified milestones.";
+  byId("elapsed").textContent = timing.elapsed_seconds == null
+    ? "Whole-system memory · live readings"
+    : `${duration(timing.elapsed_seconds)} elapsed · ${timing.status === "estimated" ? "approximate, based on verified milestones" : "whole-system memory"}`;
+  const current = { run: state.run_id, completed: Object.keys(state.plan?.completed || {}).length, status: state.report?.status, running: state.running };
+  if (lastRunState) {
+    if ((current.run !== lastRunState.run || !lastRunState.running) && current.running) cue("start");
+    else if (current.status !== lastRunState.status && current.status && current.status !== "running") cue(current.status === "passed_visual_review" ? "done" : "error");
+    else if (current.run === lastRunState.run && current.completed > lastRunState.completed) cue("milestone");
+  }
+  lastRunState = current;
+}
 
 async function get(path, payload) {
   const response = await fetch(path, payload && {
@@ -153,6 +210,9 @@ async function refresh() {
   try {
     const state = await get("/api/workspace");
     const { report, plan } = state;
+    telemetry(state);
+    byId("empty-scene").hidden = state.objects.length > 0;
+    byId("scene-label").textContent = state.objects.length ? `Revision ${state.accepted_revision ?? 0} · ${state.objects.length} objects` : state.running ? "Bringing your idea to life…" : "Your next world starts here";
     contracts = plan?.geometry_contracts || {};
     byId("authoring").hidden = !state.authoring;
     byId("start").disabled = state.running;
@@ -169,6 +229,10 @@ async function refresh() {
       : state.running ? "Starting local construction…" : "Waiting for a construction run.");
     list("tasks", (plan?.tasks || []).map(task =>
       `${Object.hasOwn(plan.completed, task.id) ? "Verified" : plan.active === task.id ? "Active" : "Pending"} · ${task.goal}`));
+    [...byId("tasks").children].forEach((item, index) => {
+      const task = plan.tasks[index];
+      item.dataset.state = Object.hasOwn(plan.completed, task.id) ? "verified" : plan.active === task.id ? "active" : "pending";
+    });
     list("history", (report?.revisions || []).map(row => `Revision ${row.revision} · ${row.action || "execute"}`));
     const token = `${state.run_id}:${state.revision}`;
     if (token === revision) return;
@@ -187,6 +251,14 @@ async function refresh() {
     overlay = null;
     revision = token;
     draw();
+  } catch (error) {
+    byId("status").textContent = "Connection lost · retrying…";
+    for (const id of ["ram", "vram"]) {
+      byId(id).textContent = "Reading unavailable";
+      byId(`${id}-meter`).value = 0;
+    }
+    byId("eta").textContent = "Waiting for connection…";
+    throw error;
   } finally {
     refreshing = false;
   }

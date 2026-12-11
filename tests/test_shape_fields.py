@@ -7,7 +7,6 @@ from src.implicit_geometry import AdaptiveField, compile_field, extract_mesh, me
 from src.scene_mesh import TriangleMesh
 from src.shape_analysis import contact, section_graph, shape_fit, topology
 
-
 V = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
 T = [(0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3)]
 
@@ -103,7 +102,9 @@ def test_contact_gap_crossing_and_budget():
     assert r["complete"] and r["surface_gap"] == pytest.approx(1)
     crossing = TriangleMesh([(-.2, .2, .2), (.8, .2, .2), (.2, 1.1, .2)], [(0, 1, 2)])
     assert contact(first, crossing)["status"] == "surface_contact"
-    assert not contact(first, other, pair_budget=1)["complete"]
+    bounded = contact(first, other, pair_budget=1)
+    assert bounded["pairs_visited"] <= 1
+    assert bounded["lower_bound"] <= 1 <= bounded["upper_bound"]
 
 
 def test_disconnected_and_open_components():

@@ -157,6 +157,13 @@ OPERATIONS = {
         {"offset": number(), "max_distance": POSITIVE}),
         "Distinct meshes and unparented target", "Set rotation and translate anchor onto surface",
         "Evaluated hit, anchor aligned", space="world point and distance, local anchor and up"),
+    "attach_path": Operation("Attach an object anchor along a structural path", record({
+        "target": ID, "surface": ID, "path": array(VECTOR, 2, 32), "at": number(0, 1),
+        "anchor": VECTOR, "up": VECTOR, "direction": VECTOR}),
+        "Distinct objects; path in surface-local space; nonzero up and direction",
+        "Position the local anchor on the path and align up to the world direction",
+        "Anchor matches the chosen path coordinate",
+        space="surface-local path, target-local anchor/up, world direction"),
     "surface_query": Operation("Measure a ray hit or nearest evaluated surface point", record(
         {"target": ID, "point": VECTOR}, {"direction": VECTOR, "max_distance": POSITIVE}),
         "Target with triangles", "Return position, normal and evaluated triangle index",

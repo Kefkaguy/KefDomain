@@ -99,14 +99,17 @@ def test_planned_blender_run_and_multiview_repair(monkeypatch, tmp_path):
         return {"action": "execute", "revision": revision, "reason": "Build and finish the base",
                 "operations": [{"op": op, "params": params} for op, params in ops]}
 
+    task["build"] = execute(0, ("mesh", tetrahedron),
+                            ("material", {"target": "Base", "rgba": [1, 0, 0, 1]}))["operations"]
+    repaired = execute(0, ("mesh", {**tetrahedron, "faces": [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]}),
+                       ("material", {"target": "Base", "rgba": [1, 0, 0, 1]}))
     responses = iter([
         {"action": "plan", "revision": 0, "tasks": [task]},
-        execute(0, ("mesh", tetrahedron), ("material", {"target": "Base", "rgba": [1, 0, 0, 1]})),
-        execute(0, ("mesh", {**tetrahedron, "faces": [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]}),
-                ("material", {"target": "Base", "rgba": [1, 0, 0, 1]})),
+        {"action": "blueprint", "revision": 0, "task": "base", "build": repaired["operations"]},
         {"action": "review", "verdict": "revise", "reason": "Set a blue finish", "objects": ["Base"]},
         execute(1, ("material", {"target": "Base", "rgba": [0, 0, 1, 1]})),
-        {"action": "review", "verdict": "pass", "reason": "Blue base visible", "objects": []},
+        {"action": "review", "verdict": "pass", "reason": "Blue base visible", "objects": [],
+         "quality": dict.fromkeys(("silhouette", "structure", "proportions", "materials", "goal_fidelity"), 8)},
     ])
 
     def request(endpoint, model, prompt, images, *, reviewer=False, **kwargs):
