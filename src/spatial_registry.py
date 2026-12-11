@@ -248,6 +248,10 @@ def normalize_mesh_step(step):
                               "loft_mesh(profile,sections), or sweep_mesh(path,radii). "
                               f"Supplied mesh fields: {sorted(keys)}")
         chosen = complete[0]
+    if (chosen == "loft_mesh" and isinstance(params.get("profile"),list)
+            and type(params.get("sides")) is int and params["sides"] == len(params["profile"])):
+        params.pop("sides")
+        keys.discard("sides")
     required = set(MESH_FORMATS[chosen])
     permitted = required | ({"sides"} if chosen == "sweep_mesh" else set())
     if not required <= keys or keys-permitted:

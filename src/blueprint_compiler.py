@@ -113,7 +113,19 @@ class RepairBudget:
 
     def state(self,revision,task):
         return self.states.setdefault((revision,task),{
-            "failures":0,"fingerprints":set(),"families":{},"avoid":{},"last":{}})
+            "failures":0,"fingerprints":set(),"families":{},"avoid":{},"last":{},
+            "deferred_seeded":False})
+
+    def seed_deferred(self,revision,task,error):
+        """Retain the known initial preflight failure; never retry it blindly."""
+        if not error:
+            return
+        state = self.state(revision,task)
+        if state["deferred_seeded"]:
+            return
+        state["deferred_seeded"] = True
+        operations = json.loads(error["operations_json"])
+        self.record(revision,task,{"revision":revision,"operations":operations},error)
 
     def record(self,revision,task,item,feedback):
         state = self.state(revision,task)

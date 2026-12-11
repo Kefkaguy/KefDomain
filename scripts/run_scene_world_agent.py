@@ -229,6 +229,9 @@ def run(args):
                     write_json(output / "v2-report.json", report)
                     auto_finish = plan is not None and plan.active is None
                     auto_build = plan.automatic_proposal(tx.revision, consumed_blueprints) if plan else None
+                    if plan and plan.active:
+                        repair_budget.seed_deferred(tx.revision,plan.active["id"],
+                                                    plan.blueprint_errors.get(plan.active["id"]))
                     if model_turns >= args.turns and not auto_finish and auto_build is None:
                         report["status"] = "turn_limit_reached"
                         break

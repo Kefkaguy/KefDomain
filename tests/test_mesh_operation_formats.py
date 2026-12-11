@@ -63,3 +63,13 @@ def test_catalog_offers_distinct_formats_not_legacy_catchall():
     prompt = prompt_catalog()
     assert "\nloft_mesh(" in prompt and "\nsweep_mesh(" in prompt and "\nraw_mesh(" in prompt
     assert "\nmesh(" not in prompt and "\nreplace_mesh(" not in prompt
+
+
+def test_uniform_scale_zero_z_profile_and_uniform_radius_shorthand():
+    p = loft_params()
+    p["profile"] = [[x,y,0] for x,y in p["profile"]]
+    p["sections"][1]["scale"] = [.7,.7,.7]
+    p["sides"] = 4
+    assert compile_op("loft_mesh",p) == compile_op("loft_mesh",loft_params())
+    step = compile_op("sweep_mesh",{"id":"Part","path":[[0,0,0],[0,0,4]],"radii":.5})
+    assert step["params"]["radii"] == [.5,.5]

@@ -168,3 +168,5 @@ compiler does not prove arbitrary solid validity.
 Run `python -m pytest tests/test_mesh_operation_formats.py tests/test_blueprint_recovery.py -q -rs`
 with Blender configured, then the full suite. Real model quality is a separate
 benchmark.
+
+Deferred preflight failures seed the active task's retry history, so the same bad initial batch cannot be submitted again. A redundant loft side count equal to the supplied profile length is also normalized. The six-failure budget includes the deferred initial failure; the checkpoint is preserved.

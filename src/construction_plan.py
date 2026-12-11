@@ -161,8 +161,10 @@ def schedule_relationships(tasks):
         for step in task.get("build", []):
             p = step["params"]
             reads = [p.get("source"),p.get("surface"),p.get("target")]
-            reads.extend(node.get("source") for node in p.get("nodes", [])
-                         if isinstance(node,dict) and node.get("kind") == "mesh")
+            nodes = p.get("nodes", [])
+            if isinstance(nodes,list):
+                reads.extend(node.get("source") for node in nodes
+                             if isinstance(node,dict) and node.get("kind") == "mesh")
             for part in reads:
                 if isinstance(part,str) and part in owner and owner[part] != name:
                     dependencies[name].add(owner[part])
@@ -275,7 +277,7 @@ class ConstructionPlan:
                         raise
                     # Keep the task and all its obligations; only the invalid batch
                     # is deferred. Other milestones can still execute.
-                    self.blueprint_errors[name] = {"detail":str(exc),"operations_json":json.dumps(task["build"])[:4000]}
+                    self.blueprint_errors[name] = {"detail":str(exc),"operations_json":json.dumps(task["build"])}
                     task["build"] = []
                 else:
                     task["build"] = compiled["operations"]

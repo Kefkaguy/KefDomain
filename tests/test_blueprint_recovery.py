@@ -122,9 +122,23 @@ def test_scoped_execute_compiles_without_blueprint_resubmission(monkeypatch,tmp_
 @pytest.mark.skipif(not os.getenv("KEFDOMAIN_BLENDER"),reason="Requires Blender")
 def test_repeated_invalid_geometry_stops_without_blender_retries(monkeypatch,tmp_path):
     result,calls = run_fixture(monkeypatch,tmp_path,
-                               iter([plan()]+[execute(1,bad_loft())]*6),24)
+                               iter([plan()]+[execute(1,bad_loft())]*5),24)
     assert result["status"] == "construction_blocked",result
     assert result["accepted_revision"] == 1
-    assert result["model_turns"] == len(calls) == 7
+    assert result["model_turns"] == len(calls) == 6
     assert len(result["timings"]["workers"]) == 2
     assert result["geometry_state"] == "intermediate_unverified"
+
+
+@pytest.mark.skipif(not os.getenv("KEFDOMAIN_BLENDER"),reason="Requires Blender")
+def test_switch_to_sweep_after_initial_and_repeated_loft_failure(monkeypatch,tmp_path):
+    alternative = execute(1,step("sweep_mesh",id="TowerBody",
+                                 path=[[0,0,0],[0,0,4]],radii=[1,.6],sides=8))
+    result,calls = run_fixture(monkeypatch,tmp_path,
+                               iter([plan(),execute(1,bad_loft()),alternative]),3)
+    assert result["status"] == "agent_finish_unverified",result
+    assert result["geometry_state"] == "milestones_verified"
+    assert result["accepted_revision"] == 2
+    assert result["model_turns"] == len(calls) == 3
+    assert result["recovery"][0]["avoid"] == {"TowerBody":["loft_mesh"]}
+    assert len(result["timings"]["workers"]) == 3
