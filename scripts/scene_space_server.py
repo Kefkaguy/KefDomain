@@ -37,7 +37,8 @@ def workspace_state(world, run_directory):
         for row in report["attempts"]:
             if row["revision"]:
                 revisions.setdefault(row["revision"], row.get("action", "execute"))
-        report = {"status": report["status"],
+        report = {"status": report["status"], "reason": report.get("reason", report.get("error")),
+                  "phase": report.get("phase"),
                   "revisions": [{"revision": key, "action": action}
                                 for key, action in revisions.items()]}
     return {"objects": world.objects(), "revision": world.scene_revision(),

@@ -127,3 +127,8 @@ the runner reports planning_failed rather than consuming the full turn budget.
 ## Unified cinematic workspace
 
 The merged branch retains cinematic telemetry, path-relative `attachment` (local path, orientation), alignment, blueprint repair and quality scores. The alternative `surface_attachment` rule uses normalized world bounding-box anchors and measured surface snapping. Both use a single dependency-ordered placement pass with vertical support. New model plans require build lists; full feedback files and accepted blueprint IDs are retained. Contact uses the bounded dual BVH and revision cache from main with progressive retries.
+
+
+## Incremental blueprints
+
+Live plans may declare more objects than one four-operation worker batch. A validated partial build is accepted and missing names remain explicit obligations. The task cannot verify until all declared geometry exists, passes certification and satisfies its relationships. A later blueprint may only create missing declared objects, never duplicate an existing identity. Explicit strict plan validation remains available. The workspace displays terminal errors and pending blueprint names. No missing geometry is invented by the host.

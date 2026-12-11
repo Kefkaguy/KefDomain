@@ -216,8 +216,8 @@ def run(args):
             transport_failures = 0
             with runtime:
                 # Automatic blueprint batches and final review do not consume a model turn.
-                # At most 16 distinct tasks can supply one automatic batch each.
-                for turn in range(args.turns + 20):
+                # Each accepted or rejected blueprint consumes the bounded worker/turn budget.
+                for turn in range(args.turns + args.worker_calls + 4):
                     turn_started = monotonic()
                     report["phase"] = "planning" if plan is None and not direct else "building"
                     report["elapsed_seconds"] = args.seconds - tx.time_left()
@@ -300,7 +300,7 @@ def run(args):
                                 "Declare every referenced object in some task objects list; the host schedules valid forward contacts. "
                                 "Support means upper rests on lower; do not assign support to a freely floating object. "
                                 "min_ratio is positive (e.g. 0.3 for a shallow slab, 2 for a tall column). "
-                                "Every task requires build; use [] only for existing-object edits or assembly checks. Every new object must be created in its blueprint, including materials. Split large tasks. "
+                                "Every task requires build. At most FOUR operations per batch. Prefer fully specified batches. If more parts are needed, declare all objects and include the first valid batch; the host will request missing parts only. An empty build means the task needs a later blueprint or is an assembly check. Never omit required objects from the plan. "
                                 "Use attachment:[{object:name,to:parent,path:[[local XYZ],...],at:0..1,"
                                 "anchor:[local XYZ],up:[local axis],direction:[world axis],tolerance:number}] "
                                 "for parts attached along a parent path. Support is ONLY for resting on top. "
@@ -321,7 +321,9 @@ def run(args):
                                 "Use {action:'verify',revision,task:'task ID'} to check it without editing. "
                                 "Use the latest active task. The host automatically starts review after all tasks. "
                                 "Use {action:'blueprint',revision,task:'active ID',build:[{op,params},...]} "
-                                "to replace a failed construction blueprint. "
+                                "to replace a failed blueprint or supply the next batch. Never recreate an existing object. Each batch is at most FOUR operations. "
+                                f"Missing objects for active task: {json.dumps(plan.missing_objects(scene))}. "
+                                "If this list is nonempty, return a blueprint that creates up to four of those missing objects only; use current geometry to determine placement. "
                                 "Use recalculate_normals to fix only face orientation. repair_mesh can remove "
                                 "unused vertices and fill simple holes with fill_holes=true. Ambiguous "
                                 "nonmanifold topology needs replace_mesh under the existing name. "
@@ -369,14 +371,16 @@ def run(args):
                             if plan is not None:
                                 raise ValueError("A construction plan already exists; follow the active task")
                             last_rejected_plan = item
-                            proposed_plan = ConstructionPlan(item, before, require_blueprints=True, existing=scene)
+                            proposed_plan = ConstructionPlan(item, before, require_blueprints=True,
+                                                             existing=scene, allow_partial=True)
                             plan = proposed_plan
                             last_rejected_plan = None
                             tx.geometry_contracts = dict(plan.contracts)
                             feedback = {"status": "planned", "task": plan.active["id"],
-                                        "relationship_moves": plan.relationship_moves}
+                                        "relationship_moves": plan.relationship_moves,
+                                        "pending_blueprints": plan.pending_blueprints}
                         elif action == "blueprint" and plan:
-                            plan.update_blueprint(item, before)
+                            plan.update_blueprint(item, before, scene)
                             automatic_attempted.discard(plan.active["id"])
                             feedback = {"status": "blueprint_updated", "task": plan.active["id"]}
                         elif action == "verify" and plan:
@@ -494,6 +498,7 @@ def run(args):
                                                         "task": task}, tx.revision, current_scene, world)
                             feedback["task_check"] = verification
                             feedback["active_task"] = plan.active["id"] if plan.active else None
+                            feedback["missing_objects"] = plan.missing_objects(current_scene)
                     history.append({"action": action, "revision": tx.revision,
                                     "result": bounded(compact_feedback(feedback), 800)})
                     if plan:

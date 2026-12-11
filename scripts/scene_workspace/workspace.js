@@ -225,10 +225,10 @@ async function refresh() {
     if (options.some(id => String(id) === previousSource)) source.value = previousSource;
     byId("status").textContent = `${state.objects.length} meshes`;
     byId("progress").textContent = state.job_error || (report
-      ? `${report.status.replaceAll("_", " ")} · revision ${state.accepted_revision ?? 0} · ${state.geometry_state.replaceAll("_", " ")}`
+      ? `${report.status.replaceAll("_", " ")} · revision ${state.accepted_revision ?? 0} · ${(state.geometry_state || "intermediate_unverified").replaceAll("_", " ")}${report.reason ? ` · ${report.reason}` : ""}`
       : state.running ? "Starting local construction…" : "Waiting for a construction run.");
     list("tasks", (plan?.tasks || []).map(task =>
-      `${Object.hasOwn(plan.completed, task.id) ? "Verified" : plan.active === task.id ? "Active" : "Pending"} · ${task.goal}`));
+      `${Object.hasOwn(plan.completed, task.id) ? "Verified" : plan.active === task.id ? "Active" : "Pending"} · ${task.goal}${plan.pending_blueprints?.[task.id]?.length ? ` · awaiting blueprint for ${plan.pending_blueprints[task.id].join(", ")}` : ""}`));
     [...byId("tasks").children].forEach((item, index) => {
       const task = plan.tasks[index];
       item.dataset.state = Object.hasOwn(plan.completed, task.id) ? "verified" : plan.active === task.id ? "active" : "pending";

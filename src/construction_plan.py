@@ -198,7 +198,7 @@ def schedule_relationships(tasks):
 
 
 class ConstructionPlan:
-    def __init__(self, proposal, revision, *, require_blueprints=False, existing=()):
+    def __init__(self, proposal, revision, *, require_blueprints=False, existing=(), allow_partial=False):
         validate(proposal, BLUEPRINT_PLAN if require_blueprints else PLAN)
         if proposal["revision"] != revision:
             raise ValueError(f"Plan revision must be {revision}")
@@ -261,8 +261,10 @@ class ConstructionPlan:
         self.repair_revisions = {}
         self.last_diagnostics = {}
         self.procedural_history = []
+        self.allow_partial = allow_partial
+        self.pending_blueprints = {}
         if require_blueprints:
-            self.require_blueprints(existing)
+            self.require_blueprints(existing, allow_partial=allow_partial)
 
     @property
     def active(self):
@@ -275,7 +277,8 @@ class ConstructionPlan:
                 "active": active["id"] if active else None,
                 "active_objects": self.allowed(active) if active else [],
                 "relationship_moves": self.relationship_moves,
-                "procedural_history": self.procedural_history}
+                "procedural_history": self.procedural_history,
+                "pending_blueprints": self.pending_blueprints}
 
     def automatic_proposal(self, revision, attempted):
         task = self.active
@@ -299,17 +302,22 @@ class ConstructionPlan:
             "task": self.active["id"] if self.active else None,
             "operations": deepcopy(proposal["operations"])})
 
-    def require_blueprints(self, existing_names):
+    def require_blueprints(self, existing_names, *, allow_partial=False):
         known = set(existing_names)
         for task in self.tasks:
             new = set(task["objects"]) - known
             entries = [step["params"]["id"] for step in task.get("build", []) if step["op"] in CREATES]
             created = set(entries)
-            if new != created or len(entries) != len(created):
+            if created - new or len(entries) != len(created) or (not allow_partial and new != created):
                 raise ValueError(f"{task['id']}: executable build must create every new declared object exactly once; missing={sorted(new-created)}, unexpected={sorted(created-new)}")
+            if new - created:
+                self.pending_blueprints[task["id"]] = sorted(new-created)
             known.update(new)
 
-    def update_blueprint(self, item, revision):
+    def missing_objects(self, scene):
+        return sorted(set(self.active["objects"]) - set(scene)) if self.active else []
+
+    def update_blueprint(self, item, revision, scene=None):
         schema = record({"action": enum("blueprint"), "revision": integer(0, 100),
                          "task": ID, "build": DECISION_SCHEMA["properties"]["operations"]})
         validate(item, schema)
@@ -319,6 +327,13 @@ class ConstructionPlan:
                                        "reason": "Revised construction blueprint",
                                        "operations": item["build"]}), revision)
         self.check_scope(proposal)
+        if scene is not None:
+            entries = [step["params"]["id"] for step in proposal["operations"] if step["op"] in CREATES]
+            missing = set(self.missing_objects(scene))
+            if set(entries) - missing or len(entries) != len(set(entries)):
+                raise ValueError("Blueprint may create only missing declared objects, once each: " + ", ".join(sorted(missing)))
+            if missing and not entries:
+                raise ValueError("Blueprint must create at least one missing object: " + ", ".join(sorted(missing)))
         self.active["build"] = deepcopy(item["build"])
 
     def allowed(self, task):
@@ -453,6 +468,13 @@ class ConstructionPlan:
         if revision <= self.repair_revisions.get(task["id"], -1):
             return {"status": "rejected", "task": task["id"],
                     "failures": ["The review reopened this task. An accepted edit is required."]}
+        missing = sorted(set(task["objects"]) - set(scene))
+        if self.allow_partial and missing:
+            self.pending_blueprints[task["id"]] = missing
+            return {"status":"pending_blueprint","task":task["id"],"missing_objects":missing,
+                    "failures":["Construction incomplete; supply blueprint for missing objects only."],
+                    "diagnostics":{}}
+        self.pending_blueprints.pop(task["id"],None)
         failures = self.check(task, scene, world)
         if not task["objects"]:
             earlier = {row["id"]: row for row in self.tasks}
