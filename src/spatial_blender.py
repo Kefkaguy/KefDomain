@@ -95,6 +95,34 @@ def new_name(name):
         raise Rejected("resource_limit", "Scene object limit reached")
 
 
+def populate_mesh(mesh, params):
+    from src.procedural_mesh import mesh_payload
+
+    points, faces = mesh_payload(params)
+    mesh.from_pydata(points, [], faces)
+    if mesh.validate(verbose=False):
+        raise Rejected("invalid_mesh", "Blender repaired malformed input mesh")
+    mesh.update()
+
+
+def assign_material(obj, rgba, faces):
+    if len(obj.data.materials) >= 128:
+        raise Rejected("resource_limit", "Mesh material slot limit reached")
+    if any(slot.link == "OBJECT" for slot in obj.material_slots):
+        raise Rejected("unsupported_material", "Material assignment needs data-linked slots")
+    if not faces:
+        raise Rejected("empty_selection", "No complete faces in region")
+    material = bpy.data.materials.new(f"{obj.name} Surface")
+    material.diffuse_color = rgba
+    material.use_nodes = True
+    shader = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+    shader.inputs["Base Color"].default_value = rgba
+    shader.inputs["Alpha"].default_value = rgba[3]
+    obj.data.materials.append(material)
+    for face in faces:
+        face.material_index = len(obj.data.materials) - 1
+
+
 def create(op, params):
     name = params["id"]
     new_name(name)
@@ -106,16 +134,27 @@ def create(op, params):
         obj.name = name
     else:
         mesh = bpy.data.meshes.new(name)
-        if op == "mesh":
-            points, faces = params["vertices"], params["faces"]
-            if any(len(set(f)) != len(f) or max(f) >= len(points) for f in faces):
-                raise Rejected("invalid_face", "Face has repeated or out-of-range vertex indices")
-            if len({tuple(sorted(f)) for f in faces}) != len(faces):
-                raise Rejected("invalid_face", "Duplicate face vertex sets")
+        if op == "implicit_mesh":
+            from src.implicit_geometry import compile_field, extract_mesh
+            from src.scene_mesh import TriangleMesh
+
+            def resolve(source):
+                source_mesh = evaluated(object_by_id(source))
+                return TriangleMesh(source_mesh.points, source_mesh.triangles)
+
+            field = compile_field(params["nodes"], resolve)
+            result = extract_mesh(field, depth=params.get("depth", 4),
+                                  max_faces=min(MAX_TRIANGLES, 100000))
+            points, faces = result["vertices"], result["triangles"]
+            if (len(points) > MAX_VERTICES
+                    or any(abs(x) > 10000 for point in points for x in point)):
+                raise Rejected("resource_limit", "Implicit result exceeds coordinate/vertex limit")
             mesh.from_pydata(points, [], faces)
             if mesh.validate(verbose=False):
-                raise Rejected("invalid_mesh", "Blender repaired malformed input mesh")
+                raise Rejected("invalid_mesh", "Blender repaired implicit surface")
             mesh.update()
+        elif op == "mesh":
+            populate_mesh(mesh, params)
         else:
             bm = bmesh.new()
             segments = params.get("segments", 16)
@@ -132,7 +171,8 @@ def create(op, params):
                     bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=.5)
                 else:
                     bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=segments,
-                                          radius1=.5, radius2=.5 if kind == "cylinder" else 0.,
+                                          radius1=.5, radius2=(.5 if kind == "cylinder" else
+                                                              .5*params["top_ratio"] if kind == "frustum" else 0.),
                                           depth=1.)
                 bm.to_mesh(mesh)
             finally:
@@ -140,6 +180,8 @@ def create(op, params):
         obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
     apply_transform(obj, params)
+    if "rgba" in params:
+        assign_material(obj, params["rgba"], list(obj.data.polygons))
     return obj
 
 
@@ -330,7 +372,7 @@ def attach(obj, surface_obj, params):
 
 def apply(step):
     op, p = step["op"], step["params"]
-    if op in {"create", "mesh", "duplicate"}:
+    if op in {"create", "mesh", "duplicate", "implicit_mesh"}:
         obj = create(op, p)
         return {"affected": [obj.name]}
     obj = object_by_id(p["target"])
@@ -351,6 +393,36 @@ def apply(step):
     if op == "transform":
         static_transform(obj)
         apply_transform(obj, p)
+    elif op == "replace_mesh":
+        static_transform(obj)
+        if (obj.modifiers or obj.data.shape_keys or obj.data.uv_layers or obj.vertex_groups
+                or any(slot.link == "OBJECT" for slot in obj.material_slots)):
+            raise Rejected("unsupported_mesh", "Replace only a static mesh without UVs or deformation data")
+        replacement = bpy.data.meshes.new(f"{name} geometry")
+        populate_mesh(replacement, p)
+        material = next((slot.material for slot in obj.material_slots if slot.material), None)
+        if material:
+            replacement.materials.append(material)
+        obj.data = replacement
+    elif op == "attach_path":
+        from src.spatial_synthesis import path_position
+
+        static_transform(obj)
+        source = object_by_id(p["surface"])
+        if source == obj:
+            raise Rejected("same_object", "Path attachment requires distinct objects")
+        destination = source.matrix_world @ Vector(path_position(p["path"], p["at"]))
+        direction = Vector(p["direction"])
+        up = obj.matrix_world.to_3x3() @ Vector(p["up"])
+        if not direction.length or not up.length:
+            raise Rejected("invalid_direction", "Attachment axes must be nonzero")
+        correction = up.normalized().rotation_difference(direction.normalized())
+        location, rotation, scale = obj.matrix_world.decompose()
+        matrix = Matrix.LocRotScale(location, correction @ rotation, scale)
+        matrix.translation += destination - matrix @ Vector(p["anchor"])
+        obj.matrix_world = matrix
+        bpy.context.view_layer.update()
+        return {"affected": [name], "measurement": {"point": list(destination), "at": p["at"]}}
     elif op == "attach":
         if name == p["surface"]:
             raise Rejected("same_object", "Target and surface must differ")
@@ -363,22 +435,59 @@ def apply(step):
         base = snapshot(obj.data, obj.matrix_world)
         selected = set(select(base, p.get("bounds")))
         if op == "material":
-            if len(obj.data.materials) >= 128:
-                raise Rejected("resource_limit", "Mesh material slot limit reached")
-            if any(slot.link == "OBJECT" for slot in obj.material_slots):
-                raise Rejected("unsupported_material", "Material assignment needs data-linked slots")
             faces = [f for f in obj.data.polygons if all(v in selected for v in f.vertices)]
-            if not faces:
-                raise Rejected("empty_selection", "No complete faces in region")
-            material = bpy.data.materials.new(f"{name} Surface")
-            material.diffuse_color = p["rgba"]
-            material.use_nodes = True
-            shader = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
-            shader.inputs["Base Color"].default_value = p["rgba"]
-            shader.inputs["Alpha"].default_value = p["rgba"][3]
-            obj.data.materials.append(material)
-            for face in faces:
-                face.material_index = len(obj.data.materials) - 1
+            assign_material(obj, p["rgba"], faces)
+        elif op == "repair_mesh":
+            bm = bmesh.new()
+            try:
+                bm.from_mesh(obj.data)
+                bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context="VERTS")
+                if any(len(edge.link_faces) > 2 for edge in bm.edges):
+                    raise Rejected("nonmanifold_edges", "Rebuild ambiguous edge connectivity with replace_mesh")
+                if p.get("fill_holes", False):
+                    boundary = [edge for edge in bm.edges if edge.is_boundary]
+                    graph = {}
+                    for edge in boundary:
+                        for vertex in edge.verts:
+                            graph.setdefault(vertex, set()).add(edge.other_vert(vertex))
+                    if any(len(neighbors) != 2 for neighbors in graph.values()):
+                        raise Rejected("ambiguous_boundary", "Hole filling requires simple boundary loops")
+                    unseen = set(graph)
+                    count = 0
+                    while unseen:
+                        stack, visited = [unseen.pop()], set()
+                        while stack:
+                            vertex = stack.pop()
+                            if vertex not in visited:
+                                visited.add(vertex)
+                                unseen.discard(vertex)
+                                stack.extend(graph[vertex] - visited)
+                        count += 1
+                        if len(visited) > 32 or count > 16:
+                            raise Rejected("resource_limit", "Hole repair permits 16 loops of at most 32 vertices")
+                    if boundary:
+                        bmesh.ops.holes_fill(bm, edges=boundary, sides=32)
+                    if any(edge.is_boundary for edge in bm.edges):
+                        raise Rejected("open_solid", "Some boundaries could not be filled")
+                bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+                bm.to_mesh(obj.data)
+                obj.data.update()
+            finally:
+                bm.free()
+        elif op == "recalculate_normals":
+            bm = bmesh.new()
+            try:
+                bm.from_mesh(obj.data)
+                if not bm.faces or any(not edge.is_manifold for edge in bm.edges):
+                    raise Rejected("open_solid", "Reorientation requires a closed mesh")
+                bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+                bm.to_mesh(obj.data)
+                obj.data.update()
+            finally:
+                bm.free()
+            quality = evaluated(obj).quality()
+            if not quality["closed_oriented"] or not (quality["signed_volume"] or 0) > 0:
+                raise Rejected("open_solid", "Reorientation did not produce a closed positive volume")
         elif op == "deform":
             kwargs = {key: value for key, value in p.items() if key not in {"target", "bounds"}}
             points = deform(base, selected, **kwargs)

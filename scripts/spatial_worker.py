@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -169,6 +169,7 @@ def execute(job, directory):
     index = None
     completed = []
     assembly = None
+    contract_reports = {}
     try:
         if job["mode"] in {"seed", "reconstruct", "design_build", "design_assembly"}:
             seed_scene()
@@ -202,7 +203,7 @@ def execute(job, directory):
                     raise Rejected("protected_changed", f"Operation targets protected object {mutation}")
                 if step["op"] == "remove" and mutation in affected:
                     raise Rejected("unstable_identity", "Cannot remove a mesh changed in this batch")
-                if step["op"] in {"create", "mesh", "duplicate"} and mutation in before["objects"]:
+                if step["op"] in {"create", "mesh", "duplicate", "implicit_mesh"} and mutation in before["objects"]:
                     raise Rejected("duplicate_id", "Cannot replace an existing identity in the batch")
                 result = apply(step)
                 affected.update(result["affected"])
@@ -212,9 +213,105 @@ def execute(job, directory):
                 enforce(before, after, previous, current, {"protected": constraints.get(
                     "protected", [])}, affected)
             index = None
+            # Resolve declared support relationships on the evaluated spatial geometry
+            # before saving. Do not move objects outside the active mutation scope.
+            from src.spatial_synthesis import footprint_shift
+            from src.support_geometry import support_measurement
+            for rule in job.get("alignment_rules", []):
+                if rule["object"] not in affected:
+                    continue
+                from src.spatial_blender import object_by_id, static_transform
+
+                name, axis = rule["object"], rule["axis"]
+                obj = object_by_id(name)
+                static_transform(obj)
+                low, high = after["objects"][name]["evaluated"]["bounds"]
+                extents = [b-a for a,b in zip(low, high)]
+                required = rule["min_ratio"] * max(extents[k] for k in range(3) if k != axis)
+                if extents[axis] < required:
+                    if extents[axis] <= 1e-9 or required / extents[axis] > 10000:
+                        raise Rejected("alignment_unsolved", "Extent constraint exceeds scaling budget")
+                    factors = [1., 1., 1., 1.]
+                    factors[axis] = required / extents[axis] * (1 + 1e-6)
+                    center = Vector([(a+b)/2 for a,b in zip(low, high)])
+                    obj.matrix_world = (Matrix.Translation(center) @ Matrix.Diagonal(factors)
+                                        @ Matrix.Translation(-center) @ obj.matrix_world)
+                    bpy.context.view_layer.update()
+                    after, current = collect()
+                    completed.append({"operation": "solve_alignment", "affected": [name],
+                                      "measurement": {"axis": axis, "scale": factors[axis]}})
+            from src.spatial_synthesis import attachment_delta
+            from src.scene_mesh import TriangleMesh
+            from src.spatial_blender import object_by_id, static_transform
+
+            pending = [("path",r,r["object"],r["to"]) for r in job.get("attachment_rules", []) if r["object"] in affected]
+            pending += [("surface",r,r["child"],r["parent"]) for r in job.get("surface_attachment_rules", []) if r["child"] in affected]
+            pending += [("support",r,r["upper"],r["lower"]) for r in job.get("support_rules", []) if r["upper"] in affected]
+            if len({row[2] for row in pending}) != len(pending):
+                raise Rejected("relationship_conflict","One automatic placement per object")
+            while pending:
+                moving = {row[2] for row in pending}
+                ready = [row for row in pending if row[3] not in moving]
+                if not ready:
+                    raise Rejected("placement_cycle","Cyclic placement relationships")
+                for kind,rule,child,parent in ready:
+                    if child not in current or parent not in current:
+                        raise Rejected("placement_missing",f"Missing geometry: {child} / {parent}")
+                    if kind == "path":
+                        params = {key:rule[key] for key in ("path","at","anchor","up","direction")}
+                        params.update(target=child,surface=parent)
+                        result = apply({"op":"attach_path","params":params})
+                        completed.append({"operation":"solve_attachment",**result})
+                    else:
+                        obj = object_by_id(child)
+                        static_transform(obj)
+                        a,b = current[child][1],current[parent][1]
+                        if kind == "surface":
+                            shift = attachment_delta(a.points,TriangleMesh(b.points,b.triangles),rule)
+                            obj.location += Vector(shift)
+                            measurement = {"child":child,"parent":parent,"delta":list(shift)}
+                        else:
+                            if "uv" in rule:
+                                dx,dy = footprint_shift(a.points,b.points,rule["uv"])
+                                obj.location.x += dx
+                                obj.location.y += dy
+                                bpy.context.view_layer.update()
+                                after,current = collect()
+                                a = current[child][1]
+                            measurement = support_measurement(
+                                a.points, a.triangles, b.points, b.triangles,
+                                min_fraction=rule.get("min_fraction", .05))
+                            measurement.update(upper=child, lower=parent)
+                            if measurement["status"] != "supported":
+                                error = Rejected("support_unsuitable",
+                                    f"{child} / {parent}: {measurement['status']}; "
+                                    f"contact fraction {measurement['fraction']:.6g}; "
+                                    "inspect actual seat and base geometry")
+                                error.support_diagnostic = measurement
+                                raise error
+                            delta = measurement["delta_z"]
+                            if abs(delta) > rule["tolerance"]*.5:
+                                obj.location.z += delta
+                        completed.append({"operation":"solve_"+("attachment" if kind=="surface" else kind),
+                                          "affected":[child],"measurement":measurement})
+                    bpy.context.view_layer.update()
+                    after,current = collect()
+                    pending.remove((kind,rule,child,parent))
             changes = enforce(before, after, previous, current, constraints, affected)
             if affected and not changes:
                 raise Rejected("no_change", "Batch did not produce a measured change")
+            from src.geometry_contracts import certify_mesh
+            from src.scene_mesh import TriangleMesh
+
+            for name, kind in job.get("geometry_contracts", {}).items():
+                if name in changes and name in current:
+                    mesh = current[name][1]
+                    certificate = certify_mesh(TriangleMesh(mesh.points, mesh.triangles), kind)
+                    contract_reports[name] = certificate
+                    if certificate["status"] != "certified":
+                        raise Rejected("geometry_contract",
+                                       f"{name}: {certificate['status']} {kind} — " +
+                                       "; ".join(certificate["failures"]))
         camera = camera_settings(after)
         if job["mode"] in {"reconstruct", "reference_baseline"}:
             from src.reference_blender import assemble, ray_measure
@@ -274,14 +371,22 @@ def execute(job, directory):
 
                     ray_measure(directory / "reference-visibility.npz", job["design_camera"],
                                 job["design_reference_ids"], after, current)
+        if job.get("export_snapshot"):
+            from src.scene_sync import export_rows
+
+            write(directory / "scene-snapshot.json", export_rows(current))
         write(path, {"status": "accepted", "scene": after, "camera": camera,
-                     "operations": completed, "changes": changes,
-                     **({"assembly": assembly} if assembly else {}),
+                     "geometry_contracts": contract_reports,
+                     "operations": completed, "changes": changes, **({"assembly": assembly} if assembly else {}),
                      **({"design": design} if design else {})})
     except (ValueError, RuntimeError, OverflowError) as exc:
         write(path, {"status": "rejected", "code": getattr(exc, "code", "geometry_error"),
+                     "geometry_contracts": contract_reports,
                      "detail": str(exc)[:700], "operation_index": index,
-                     "discarded_operations": completed, **({"assembly": assembly} if assembly else {})})
+                     "discarded_operations": completed,
+                     **({"support_diagnostic": exc.support_diagnostic}
+                        if hasattr(exc, "support_diagnostic") else {}),
+                     **({"assembly": assembly} if assembly else {})})
 
 
 if __name__ == "__main__":

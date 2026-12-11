@@ -34,6 +34,17 @@ def server_command(executable, model):
     ]
 
 
+def construction_server_command(executable, model, profile, context=None):
+    command = server_command(executable, model)
+    command[command.index("-c") + 1] = str(context or (16384 if profile == "consumer" else 8192))
+    if profile == "consumer":
+        command += ["--load-mode", "none", "--fit-target", "2048", "--image-max-tokens", "1024",
+                    "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--reasoning", "off"]
+    elif profile != "compatible":
+        raise ValueError("Unknown construction server profile")
+    return command
+
+
 def ready():
     try:
         with urlopen(f"http://{HOST}:{PORT}/health", timeout=2) as response:

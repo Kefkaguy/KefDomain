@@ -39,6 +39,13 @@ class Transactions:
         self.accepted = None
         self.retired_ids = set()
         self.revision = 0
+        self.geometry_contracts = {}
+        self.support_rules = []
+        self.attachment_rules = []
+        self.surface_attachment_rules = []
+        self.alignment_rules = []
+        self.export_snapshot = False
+        self.timings = []
 
     def time_left(self):
         return max(0., self.deadline - monotonic())
@@ -56,6 +63,9 @@ class Transactions:
             return failure("budget", "Worker call or time budget exhausted")
         self.verify_checkpoint()
         self.started += 1
+        started_at = monotonic()
+        if self.export_snapshot and job["mode"] != "ground":
+            job = {**job, "export_snapshot": True}
         directory = self.output / f"candidate-{self.started:03d}"
         directory.mkdir()
         write_json(directory / "job.json", job)
@@ -83,12 +93,20 @@ class Transactions:
                 result["parent_sha256"] = (self.accepted["sha256"] if self.accepted else None)
                 result["checkpoint_sha256"] = digest(directory / "scene.blend")
                 result["preview_sha256"] = digest(directory / "preview.png")
+                if job.get("export_snapshot"):
+                    snapshot_path = directory / "scene-snapshot.json"
+                    if snapshot_path.stat().st_size > MAX_CHECKPOINT_BYTES:
+                        raise ValueError("Spatial snapshot exceeds size limit")
+                    result["snapshot_sha256"] = digest(snapshot_path)
         except subprocess.TimeoutExpired:
             result = failure("worker_timeout", "Blender exceeded the worker deadline")
         except (OSError, ValueError, RuntimeError) as exc:
             result = failure("worker_failed", str(exc))
         self.verify_checkpoint()
         result["directory"] = str(directory)
+        result["elapsed_seconds"] = round(monotonic() - started_at, 3)
+        self.timings.append({"worker": self.started, "mode": job["mode"],
+                             "status": result["status"], "seconds": result["elapsed_seconds"]})
         write_json(directory / "host_result.json", result)
         return result
 
@@ -101,7 +119,12 @@ class Transactions:
                 or digest(scene_file) != result.get("checkpoint_sha256")
                 or digest(directory / "preview.png") != result.get("preview_sha256")):
             raise RuntimeError("Candidate checkpoint lineage or content changed")
+        if result.get("snapshot_sha256") and digest(directory / "scene-snapshot.json") != result["snapshot_sha256"]:
+            raise RuntimeError("Candidate spatial snapshot changed")
         record = {"revision": revision, "parent_sha256": expected_parent,
+                  "geometry_state": "contract_checked_intermediate" if result.get("geometry_contracts")
+                                    else "intermediate_unverified",
+                  "geometry_contracts": result.get("geometry_contracts", {}),
                   "checkpoint_sha256": result["checkpoint_sha256"],
                   "preview_sha256": result["preview_sha256"],
                   "scene": str(scene_file.relative_to(self.output)),
@@ -128,7 +151,16 @@ class Transactions:
     def execute(self, proposal, reference=None):
         if proposal["revision"] != self.revision:
             return failure("stale_revision", f"Expected revision {self.revision}")
-        if any(step["op"] in {"create", "mesh", "duplicate"}
+        from src.spatial_registry import decision
+        from src.procedural_mesh import InvalidFace
+
+        try:
+            proposal = decision(json.dumps(proposal),self.revision)
+        except InvalidFace as exc:
+            return {**failure(exc.code,str(exc)),"operation_index":getattr(exc,"operation_index",None)}
+        except (ValueError,TypeError,KeyError) as exc:
+            return failure("invalid_proposal",str(exc))
+        if any(step["op"] in {"create", "mesh", "duplicate", "implicit_mesh"}
                and step["params"]["id"] in self.retired_ids for step in proposal["operations"]):
             return failure("retired_id", "A removed identifier cannot be reused in this run")
         spec = proposal.get("optimize")
@@ -170,7 +202,20 @@ class Transactions:
         return chosen
 
     def candidate(self, proposal):
-        return self.worker({"mode": "apply", "decision": proposal, "revision": self.revision},
+        from src.procedural_mesh import InvalidFace, mesh_payload
+
+        for index, step in enumerate(proposal["operations"]):
+            if step["op"] in {"mesh", "replace_mesh"}:
+                try:
+                    mesh_payload(step["params"])
+                except InvalidFace as exc:
+                    return {**failure(exc.code, str(exc)), "operation_index": index}
+        return self.worker({"mode": "apply", "decision": proposal, "revision": self.revision,
+                            "geometry_contracts": self.geometry_contracts,
+                            "attachment_rules": self.attachment_rules,
+                            "surface_attachment_rules": self.surface_attachment_rules,
+                            "alignment_rules": self.alignment_rules,
+                            "support_rules": self.support_rules},
                            self.accepted["file"])
 
     def ground(self, points):

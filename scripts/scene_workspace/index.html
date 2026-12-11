@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KefDomain Scene Workspace</title>
+  <link rel="stylesheet" href="/workspace.css">
+  <script defer src="/workspace.js"></script>
+</head>
+<body>
+  <header><a class="brand" href="/">K<span>KEFDOMAIN</span></a><div class="header-right"><p id="status" role="status">Connecting to workspace</p><button id="sound" aria-pressed="false">Sound off</button></div></header>
+  <div class="intro"><div><p class="eyebrow">YOUR IMAGINATION, IN THREE DIMENSIONS</p><h1>Give your ideas <em>form.</em></h1></div><p class="intro-note">A thought. A reference. A world of possibilities.<br>Build something only you could imagine.</p></div>
+  <section class="telemetry" aria-label="System resources and completion estimate">
+    <div class="resource"><span>System RAM</span><strong id="ram">Reading…</strong><meter id="ram-meter" min="0" max="1" value="0" aria-label="RAM utilization"></meter></div>
+    <div class="resource"><span>GPU VRAM</span><strong id="vram">Reading…</strong><meter id="vram-meter" min="0" max="1" value="0" aria-label="GPU memory utilization"></meter></div>
+    <div class="estimate"><span>Estimated time remaining</span><strong id="eta">Ready when you are</strong><small id="elapsed">Whole-system memory · updates every few seconds</small></div>
+  </section>
+  <main>
+    <section class="viewport" aria-label="Scene viewport">
+      <div class="stage-heading"><span class="eyebrow">LIVE SCENE</span><span id="scene-label">Your next world starts here</span></div>
+      <div class="toolbar">
+        <button id="reset">Reset view</button>
+        <label><input type="checkbox" id="wire"> Wireframe</label>
+        <label><input type="checkbox" id="isolate"> Isolate selected</label>
+        <button id="skeleton">Skeleton</button>
+        <button id="samples">Spatial samples</button>
+      </div>
+      <div class="stage"><div id="empty-scene"><span class="empty-orbit" aria-hidden="true"></span><p>From an idea.<br><em>Into existence.</em></p><small>Your accepted geometry will appear here.</small></div><canvas id="view" aria-label="Scene preview" tabindex="0"></canvas></div>
+      <p class="hint">Drag to orbit · scroll to zoom · arrow keys to rotate</p>
+    </section>
+    <aside>
+      <section id="authoring" hidden><p class="eyebrow">MAKE IT REAL</p><h2>What will you create?</h2>
+        <form id="construct">
+          <label for="goal">Describe your scene</label><textarea id="goal" rows="3" maxlength="1500" placeholder="An island at golden hour, with a little house and a windswept tree…" required></textarea>
+          <label for="reference">Optional reference</label><input id="reference" type="file" accept="image/png,image/jpeg">
+          <label for="source">Starting checkpoint</label><select id="source"><option value="">Empty scene</option></select>
+          <p class="hint">Choose an earlier revision to branch from that checkpoint.</p>
+          <button id="start">Create scene ↗</button>
+        </form>
+      </section>
+      <section><h2>Objects</h2><label for="objects">Selected object</label><select id="objects"></select>
+        <div class="toolbar"><button id="inspect">Measure</button><button id="graph">Scene relationships</button></div>
+        <form id="probe"><label for="xyz">World XYZ</label>
+          <div class="toolbar"><input id="xyz" value="0, 0, 0"><button>Probe</button></div>
+        </form>
+      </section>
+      <section><h2>Measurements</h2><pre id="details">Select an object to explore its geometry.</pre></section>
+      <section><h2>Construction progress</h2><p id="progress">Waiting for a construction run.</p>
+        <ol id="tasks"></ol><details><summary>Revision history</summary><ol id="history"></ol></details>
+      </section>
+
+    </aside>
+  </main>
+</body>
+</html>
