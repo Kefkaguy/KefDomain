@@ -104,10 +104,8 @@ def test_planned_blender_run_and_multiview_repair(monkeypatch, tmp_path):
         execute(0, ("mesh", tetrahedron), ("material", {"target": "Base", "rgba": [1, 0, 0, 1]})),
         execute(0, ("mesh", {**tetrahedron, "faces": [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]}),
                 ("material", {"target": "Base", "rgba": [1, 0, 0, 1]})),
-        {"action": "finish", "revision": 1, "reason": "Base complete"},
         {"action": "review", "verdict": "revise", "reason": "Set a blue finish", "objects": ["Base"]},
         execute(1, ("material", {"target": "Base", "rgba": [0, 0, 1, 1]})),
-        {"action": "finish", "revision": 2, "reason": "Color corrected"},
         {"action": "review", "verdict": "pass", "reason": "Blue base visible", "objects": []},
     ])
 

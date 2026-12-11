@@ -40,6 +40,8 @@ class Transactions:
         self.retired_ids = set()
         self.revision = 0
         self.geometry_contracts = {}
+        self.export_snapshot = False
+        self.timings = []
 
     def time_left(self):
         return max(0., self.deadline - monotonic())
@@ -57,6 +59,9 @@ class Transactions:
             return failure("budget", "Worker call or time budget exhausted")
         self.verify_checkpoint()
         self.started += 1
+        started_at = monotonic()
+        if self.export_snapshot and job["mode"] != "ground":
+            job = {**job, "export_snapshot": True}
         directory = self.output / f"candidate-{self.started:03d}"
         directory.mkdir()
         write_json(directory / "job.json", job)
@@ -84,12 +89,20 @@ class Transactions:
                 result["parent_sha256"] = (self.accepted["sha256"] if self.accepted else None)
                 result["checkpoint_sha256"] = digest(directory / "scene.blend")
                 result["preview_sha256"] = digest(directory / "preview.png")
+                if job.get("export_snapshot"):
+                    snapshot_path = directory / "scene-snapshot.json"
+                    if snapshot_path.stat().st_size > MAX_CHECKPOINT_BYTES:
+                        raise ValueError("Spatial snapshot exceeds size limit")
+                    result["snapshot_sha256"] = digest(snapshot_path)
         except subprocess.TimeoutExpired:
             result = failure("worker_timeout", "Blender exceeded the worker deadline")
         except (OSError, ValueError, RuntimeError) as exc:
             result = failure("worker_failed", str(exc))
         self.verify_checkpoint()
         result["directory"] = str(directory)
+        result["elapsed_seconds"] = round(monotonic() - started_at, 3)
+        self.timings.append({"worker": self.started, "mode": job["mode"],
+                             "status": result["status"], "seconds": result["elapsed_seconds"]})
         write_json(directory / "host_result.json", result)
         return result
 
@@ -102,6 +115,8 @@ class Transactions:
                 or digest(scene_file) != result.get("checkpoint_sha256")
                 or digest(directory / "preview.png") != result.get("preview_sha256")):
             raise RuntimeError("Candidate checkpoint lineage or content changed")
+        if result.get("snapshot_sha256") and digest(directory / "scene-snapshot.json") != result["snapshot_sha256"]:
+            raise RuntimeError("Candidate spatial snapshot changed")
         record = {"revision": revision, "parent_sha256": expected_parent,
                   "geometry_state": "contract_checked_intermediate" if result.get("geometry_contracts")
                                     else "intermediate_unverified",

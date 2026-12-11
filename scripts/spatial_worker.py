@@ -252,6 +252,10 @@ def execute(job, directory):
             preview(camera_settings(after, (-3., 4., -2.)), directory / "alternate.png")
         elif job["spec"].get("whole_scene_volumes") or job["spec"].get("semantic_assembly"):
             preview(camera_settings(after, (4., -.5, 2.)), directory / "alternate.png")
+        if job.get("export_snapshot"):
+            from src.scene_sync import export_rows
+
+            write(directory / "scene-snapshot.json", export_rows(current))
         write(path, {"status": "accepted", "scene": after, "camera": camera,
                      "geometry_contracts": contract_reports,
                      "operations": completed, "changes": changes, **({"assembly": assembly} if assembly else {})})

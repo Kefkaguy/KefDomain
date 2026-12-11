@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import subprocess
+from time import monotonic
 import sys
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
@@ -59,6 +60,16 @@ def request_model(endpoint, model, prompt, images, *, timeout, api_key=None,
 
 def sync(tx, database, namespace):
     tx.verify_checkpoint()
+    if tx.accepted["result"].get("snapshot_sha256"):
+        from src.scene_sync import import_snapshot
+        from src.spatial_transaction import digest
+
+        path = tx.accepted["file"].parent / "scene-snapshot.json"
+        if digest(path) != tx.accepted["result"]["snapshot_sha256"]:
+            raise RuntimeError("Accepted spatial snapshot changed")
+        import_snapshot(path, database, namespace)
+        tx.verify_checkpoint()
+        return
     remaining = tx.time_left()
     if remaining <= 0:
         raise TimeoutError("No time remaining for spatial synchronization")
@@ -107,7 +118,9 @@ def run(args):
     output.mkdir(parents=True, exist_ok=False)
     tx = Transactions(args.blender, output, seconds=args.seconds,
                       worker_seconds=args.worker_seconds, executions=args.worker_calls)
-    report = {"status": "running", "goal": args.goal, "attempts": [], "syncs": 0}
+    tx.export_snapshot = True
+    report = {"status": "running", "goal": args.goal, "attempts": [], "syncs": 0,
+              "timings": {"model_seconds": [], "sync_seconds": [], "review_seconds": []}}
     database = output / "scene-space.sqlite3"
     reference, evidence = None, None
     references = []
@@ -160,7 +173,9 @@ def run(args):
                             backend=args.sam_backend, points=semantic.get("instance_points"))
             evidence = ReferenceSpace(output)
         tx.initialize(args.source.resolve(strict=True) if args.source else None)
+        sync_start = monotonic()
         sync(tx, database, str(output))
+        report["timings"]["sync_seconds"].append(round(monotonic() - sync_start, 3))
         report["syncs"] += 1
         if plan:
             tx.geometry_contracts = dict(plan.contracts)
@@ -177,7 +192,11 @@ def run(args):
             feedback = {}
             transport_failures = 0
             with runtime:
-                for turn in range(args.turns):
+                for turn in range(args.turns + 1):
+                    auto_finish = plan is not None and plan.active is None
+                    if turn == args.turns and not auto_finish:
+                        report["status"] = "turn_limit_reached"
+                        break
                     if monitor and minimum_ram and monitor.below_minimum():
                         report["status"] = "memory_budget_exhausted"
                         break
@@ -210,6 +229,7 @@ def run(args):
                               "Relations: part_of, depends_on, attached_to, supports, aligned_with, adjacent_to, same_assembly. "
                               "Do not present model assertions as measured or user-approved facts. "
                               "Before edits, inspect dependencies; an affected object is not automatically wrong. "
+                              "Prefer deterministic profile/sections lofts for irregular solids; do not hand-write indices when a loft or primitive works. "
                               "Use implicit_mesh for CSG volume construction when useful, or conventional editable primitives "
                               "and mesh operations for crisp low-poly features. "
                               "Request spatial information using {\"action\":\"query\",\"name\":\"tool\","
@@ -217,6 +237,7 @@ def run(args):
                               "For execute use exactly action='execute', revision, reason and "
                               "operations [{op,params}], with optional constraints. "
                               "For finish or block use only action, revision and reason. "
+                              "To query, action must be query and name must be the tool name, never use the tool name as action. "
                               "Do not claim visual review if no render was provided.\n"
                               f"Objects: {bounded(summaries)}\nSpatial tools: {bounded(tools.catalog())}\n"
                               f"Current semantic knowledge: {bounded(tools.intelligence.knowledge(limit=12), 4000)}\n"
@@ -267,11 +288,19 @@ def run(args):
                     fingerprint = None
                     try:
                         try:
-                            raw = request_model(
-                                args.endpoint, args.model, prompt, images, timeout=tx.time_left(),
-                                api_key=os.getenv("KEFDOMAIN_API_KEY"), max_tokens=max_tokens,
-                                **({"schema": PLAN} if command and not direct and not plan else {}),
-                            )
+                            if auto_finish:
+                                raw = json.dumps({"action": "finish", "revision": before,
+                                                  "reason": "All planned milestones verified; automatic review"})
+                            else:
+                                model_start = monotonic()
+                                try:
+                                    raw = request_model(
+                                        args.endpoint, args.model, prompt, images, timeout=tx.time_left(),
+                                        api_key=os.getenv("KEFDOMAIN_API_KEY"), max_tokens=max_tokens,
+                                        **({"schema": PLAN} if command and not direct and not plan else {}),
+                                    )
+                                finally:
+                                    report["timings"]["model_seconds"].append(round(monotonic() - model_start, 3))
                         except OSError:
                             transport_failures += 1
                             raise
@@ -322,6 +351,7 @@ def run(args):
                                     report.update(status="review_limit_reached", reason=proposal["reason"],
                                                   terminal_decision=proposal)
                                     break
+                                review_start = monotonic()
                                 review_image = render_review(tx, ROOT, len(reviews) + 1)
                                 review_endpoint = getattr(args, "review_endpoint", None)
                                 try:
@@ -338,6 +368,7 @@ def run(args):
                                     review = parse_review(review_raw, names.persistent)
                                 except (ValueError, KeyError, TypeError, OSError) as exc:
                                     review = {"verdict": "uncertain", "objects": [], "reason": str(exc)[:600]}
+                                report["timings"]["review_seconds"].append(round(monotonic() - review_start, 3))
                                 reviews.append(dict(review, revision=before,
                                                     views=str(review_image.relative_to(output))))
                                 targets = set(review["objects"])
@@ -368,7 +399,9 @@ def run(args):
                         # Discard old revision caches, including tombstoned IDs, before external sync.
                         for old in objects:
                             world.sleep(old["id"])
+                        sync_start = monotonic()
                         sync(tx, database, str(output))
+                        report["timings"]["sync_seconds"].append(round(monotonic() - sync_start, 3))
                         report["syncs"] += 1
                         for obj in world.objects():
                             world.sleep(obj["id"], persist=False)
@@ -405,6 +438,7 @@ def run(args):
         report["accepted_revision"] = tx.revision
         report["budget"] = tx.budget()
         report["reviews"] = reviews
+        report["timings"]["workers"] = tx.timings
         report["geometry_state"] = ("milestones_verified" if plan and plan.active is None
                                     else "intermediate_unverified")
         if monitor:
